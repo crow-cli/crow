@@ -45,9 +45,11 @@ Algorithm (all per-stream ops on [4,2048] views of the flat 8192 HC state):
    'qwen4' pre-type (QWEN35 + ignore_merges, as upstream HEAD).
 4. [done] Coherent greedy output: stock T=1, T=3 omega=0, T=3 omega=0.15
    (all continue "The capital of France is" sensibly; T=1 path provably inert).
-5. [done] pp512, gfx1151 ROCm, Q4_K_M, ngl 99, b512/ub256, r3:
-   stock T=1: 1206.68 ± 1.92 t/s | T=3 omega=0: 662.08 ± 19.74 | omega=0.15: 672.80 ± 1.50.
-   T=3 ~= 41/73 of stock (visit ratio) -> bridge overhead negligible.
-   Note: default ctx OOMs while the old reference server holds VRAM; use -c 1024
-   -b 512 -ub 256 (bench) or stop the port-1234 server (api key lm-studio).
+5. [done] gfx1151 ROCm, Q4_K_M, ngl 99, b8192/ub2048, r3 (CORRECTED — the first
+   run used b512/ub256 out of an unfounded OOM fear; HIP sees the full 125GB):
+   pp512:  stock 1324.2 | T=3 omega=0 715.1 | omega=0.15 739.4 t/s
+   pp2048: stock 1233.8 | T=3 omega=0.15 667.9 t/s
+   pp4096: stock 1206.1 | T=3 omega=0.15 659.5 t/s
+   T=3 ~= 41/73 of stock at every length (visit ratio) -> bridge overhead
+   negligible; the cost is the extra core passes (per-visit device weight copies).
 6. [done] bbd5e2d87 pushed to crow-cli/llama.cpp loopcd-qwen4 (14 files, +393/-5).
