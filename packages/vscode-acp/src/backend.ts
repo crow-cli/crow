@@ -52,13 +52,14 @@ export type ClientBridge = {
 };
 
 /**
- * The paste-able `crowAcp.server` entry, MCP-server style. A non-empty entry
+ * The paste-able `crowAcp.server` entry, MCP-server style: `command` is the
+ * executable, `args` is the rest of the command line. A non-empty entry
  * overrides the individual crowAcp.* settings field by field; absent fields
  * keep the legacy setting. `endpoint` selects external (proxy an existing
- * daemon); otherwise the entry spawns: `command` + `args` run crow-cli,
- * `model`/`port` feed the daemon argv, `cwd`/`mcpServers` feed the webview.
- * Malformed entries yield `configError`, which fails backend start with the
- * message instead of silently spawning the wrong daemon.
+ * daemon); otherwise the entry spawns, `model`/`port` feed the daemon argv,
+ * `cwd`/`mcpServers` feed the webview. Malformed entries yield `configError`,
+ * which fails backend start with the message instead of silently spawning
+ * the wrong daemon.
  */
 export type ServerOverride = {
   external?: string;
@@ -118,6 +119,18 @@ export function resolveServerEntry(raw: unknown): ServerOverride {
     out.mcpConfig = JSON.stringify(entry.mcpServers);
   }
   return out;
+}
+
+/** Full spawn argv for the daemon, MCP-style: `cliCommand` is command + args
+ * exactly as configured. `acp2` is inserted only when the args don't already
+ * carry it, so both {"command":"crow-cli","args":[]} and
+ * {"command":"crow-cli","args":["acp2","--debug"]} spawn a single acp2. The
+ * transport flags are appended last so they win over any the user supplied. */
+export function daemonArgv(cliCommand: string[], port: number, extraArgs?: string[]): string[] {
+  const [cmd, ...rest] = cliCommand;
+  if (!cmd) throw new Error("cliCommand is empty");
+  const base = rest.includes("acp2") ? rest : [...rest, "acp2"];
+  return [cmd, ...base, "--http", "--host", "127.0.0.1", "--port", String(port), ...(extraArgs ?? [])];
 }
 
 class Emitter<T> {
@@ -355,8 +368,7 @@ export class Backend {
   }
 
   private async spawnDaemon(): Promise<string> {
-    const [cmd, ...prefix] = this.opts.cliCommand;
-    if (!cmd) throw new Error("cliCommand is empty");
+    const cmd = this.opts.cliCommand[0];
     const last = this.opts.firstPort + PORT_ATTEMPTS - 1;
     let freePorts = 0;
     for (let port = this.opts.firstPort; port <= last; port++) {
@@ -366,11 +378,11 @@ export class Backend {
         continue;
       }
       freePorts++;
-      const argv = [...prefix, "acp2", "--http", "--host", "127.0.0.1", "--port", String(port), ...(this.opts.extraArgs ?? [])];
+      const argv = daemonArgv(this.opts.cliCommand, port, this.opts.extraArgs);
       // The extension host's cwd can be a since-deleted directory; crow-cli evaluates
       // os.getcwd() at import and would crash with FileNotFoundError. Spawn in a
       // directory that always exists (session cwds are passed separately over ACP).
-      const child = spawn(cmd, argv, { stdio: ["ignore", "pipe", "pipe"], cwd: os.homedir() });
+      const child = spawn(argv[0], argv.slice(1), { stdio: ["ignore", "pipe", "pipe"], cwd: os.homedir() });
       let spawnError: Error | undefined;
       child.once("error", (err) => { spawnError = err; });
       child.stdout!.on("data", (d) => this.log(`[daemon] ${d.toString().trimEnd()}`));

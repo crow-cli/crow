@@ -160,7 +160,7 @@
         "crowAcp.server": {
           "type": "object",
           "default": {},
-          "markdownDescription": "Paste-able server entry, like an MCP server config. When non-empty it overrides the individual `crowAcp.*` settings field by field; they remain the fallback. Applies on window reload.\n\nSpawn a daemon: `{\"command\": \"crow-cli\", \"args\": [], \"model\": \"\", \"port\": 2771, \"cwd\": \"\", \"mcpServers\": {\"crow-mcp\": {\"transport\": \"stdio\", \"command\": \"crow-cli\", \"args\": [\"mcp2\"]}}}` — `command` + `args` run crow-cli (e.g. `\"command\": \"uv\", \"args\": [\"--project\", \"/path/to/crow-cli\", \"run\", \"crow-cli\"]` for a source checkout). `extraArgs` (array of strings) is appended to the daemon argv after `acp2 --http --host --port`, e.g. `\"extraArgs\": [\"--debug\"]`.\n\nProxy an existing daemon: `{\"endpoint\": \"ws://127.0.0.1:2771/acp\"}`."
+          "markdownDescription": "Paste-able server entry, like an MCP server config. When non-empty it overrides the individual `crowAcp.*` settings field by field; they remain the fallback. Applies on window reload.\n\nSpawn a daemon, exactly like an MCP server entry: `command` is the executable, `args` is the rest of the command line. Minimal: `{\"command\": \"crow-cli\", \"args\": [\"acp2\"]}`. `acp2` may be omitted from `args` (it is inserted automatically); the extension always appends `--http --host 127.0.0.1 --port <port>` itself, so do not put those in `args`. Source checkout: `{\"command\": \"uv\", \"args\": [\"--project\", \"/path/to/crow-cli\", \"run\", \"crow-cli\", \"acp2\"]}`. Optional extras: `model` (passed as `--model`), `extraArgs` (array of strings appended last, e.g. `[\"--debug\"]`), `port`, `cwd`, `mcpServers`.\n\nProxy an existing daemon: `{\"endpoint\": \"ws://127.0.0.1:2771/acp\"}`."
         },
         "crowAcp.backend": {
           "type": "string",
@@ -174,7 +174,7 @@
             "type": "string"
           },
           "default": ["crow-cli"],
-          "description": "argv that runs crow-cli for the spawned daemon, e.g. [\"uv\", \"--project\", \"/path/to/crow-cli\", \"run\", \"crow-cli\"] to run from a source checkout. Applies on window reload."
+          "description": "command + args that run crow-cli for the spawned daemon (MCP-style; prefer crowAcp.server). acp2 is inserted if absent, e.g. [\"uv\", \"--project\", \"/path/to/crow-cli\", \"run\", \"crow-cli\"] for a source checkout. Applies on window reload."
         },
         "crowAcp.model": {
           "type": "string",

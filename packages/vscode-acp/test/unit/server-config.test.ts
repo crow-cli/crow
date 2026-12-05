@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { makeBackend } from "../helpers.js";
-import { resolveServerEntry } from "../../src/backend.js";
+import { resolveServerEntry, daemonArgv } from "../../src/backend.js";
 
 /**
  * crowAcp.server is the paste-able server entry, MCP-server style: one JSON
@@ -79,6 +79,37 @@ describe("resolveServerEntry", () => {
     expect(resolveServerEntry({ cwd: 3 }).configError).toContain("cwd");
     expect(resolveServerEntry({ mcpServers: [] }).configError).toContain("mcpServers");
     expect(resolveServerEntry({ mcpServers: "x" }).configError).toContain("mcpServers");
+  });
+});
+
+describe("daemonArgv (MCP-style command + args)", () => {
+  const transport = ["--http", "--host", "127.0.0.1", "--port", "2771"];
+
+  test("args without acp2 gets it inserted", () => {
+    expect(daemonArgv(["crow-cli"], 2771)).toEqual(["crow-cli", "acp2", ...transport]);
+    expect(daemonArgv(["uv", "--project", "/src/crow-cli", "run", "crow-cli"], 2771)).toEqual([
+      "uv", "--project", "/src/crow-cli", "run", "crow-cli", "acp2", ...transport,
+    ]);
+  });
+
+  test("args already carrying acp2 are not doubled", () => {
+    expect(daemonArgv(["crow-cli", "acp2"], 2771)).toEqual(["crow-cli", "acp2", ...transport]);
+    expect(daemonArgv(["crow-cli", "acp2", "--debug"], 2771)).toEqual([
+      "crow-cli", "acp2", "--debug", ...transport,
+    ]);
+  });
+
+  test("extraArgs append last; transport flags win over user-supplied ones", () => {
+    expect(daemonArgv(["crow-cli", "acp2"], 2771, ["--model", "qwen4-35b-a3b", "--debug"])).toEqual([
+      "crow-cli", "acp2", ...transport, "--model", "qwen4-35b-a3b", "--debug",
+    ]);
+    expect(daemonArgv(["crow-cli", "acp2", "--port", "9999"], 2771)).toEqual([
+      "crow-cli", "acp2", "--port", "9999", ...transport,
+    ]);
+  });
+
+  test("empty cliCommand throws", () => {
+    expect(() => daemonArgv([], 2771)).toThrow("cliCommand is empty");
   });
 });
 
