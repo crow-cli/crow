@@ -51,6 +51,16 @@ describe("resolveServerEntry", () => {
     expect(resolveServerEntry({ cwd: "" })).toEqual({});
   });
 
+  test("extraArgs appends daemon argv, merged after --model", () => {
+    expect(resolveServerEntry({ extraArgs: ["--debug"] })).toEqual({ extraArgs: ["--debug"] });
+    expect(resolveServerEntry({ model: "qwen4-35b-a3b", extraArgs: ["--debug"] })).toEqual({
+      extraArgs: ["--model", "qwen4-35b-a3b", "--debug"],
+    });
+    expect(resolveServerEntry({ extraArgs: [] })).toEqual({ extraArgs: [] });
+    expect(resolveServerEntry({ extraArgs: "--debug" }).configError).toContain("extraArgs");
+    expect(resolveServerEntry({ extraArgs: [1] }).configError).toContain("extraArgs");
+  });
+
   test("malformed entries report a config error instead of guessing", () => {
     expect(resolveServerEntry("ws://x").configError).toContain("JSON object");
     expect(resolveServerEntry([]).configError).toContain("JSON object");

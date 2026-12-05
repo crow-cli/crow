@@ -98,6 +98,11 @@ export function resolveServerEntry(raw: unknown): ServerOverride {
     if (typeof entry.model !== "string") return bad("model must be a string");
     if (entry.model) out.extraArgs = ["--model", entry.model];
   }
+  if ("extraArgs" in entry) {
+    if (!Array.isArray(entry.extraArgs) || entry.extraArgs.some((a) => typeof a !== "string"))
+      return bad("extraArgs must be an array of strings");
+    out.extraArgs = [...(out.extraArgs ?? []), ...(entry.extraArgs as string[])];
+  }
   if ("port" in entry) {
     if (typeof entry.port !== "number" || !Number.isInteger(entry.port) || entry.port <= 0 || entry.port > 65535)
       return bad("port must be an integer in 1..65535");
