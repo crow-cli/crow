@@ -334,6 +334,7 @@ export function useAcpRuntime(options: UseAcpRuntimeOptions): AssistantRuntime {
         availableCommands: state.availableCommands,
         configOptions: state.configOptions,
         usage: state.usage,
+        prefill: state.prefill,
       }),
     [controller, state],
   );

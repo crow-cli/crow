@@ -14,6 +14,7 @@ import type {
   AcpImplementation,
   AcpPermissionRequest,
   AcpPlanEntry,
+  AcpPrefillProgress,
   AcpSessionConfigOption,
   AcpSessionModeState,
   AcpSessionUpdate,
@@ -122,6 +123,8 @@ export type AcpThreadState = {
   readonly availableCommands: readonly AcpAvailableCommand[] | undefined;
   readonly configOptions: readonly AcpSessionConfigOption[] | undefined;
   readonly usage: AcpUsage | undefined;
+  /** Live llama.cpp prompt-processing progress; undefined when not prefilling. */
+  readonly prefill: AcpPrefillProgress | undefined;
   readonly toolCallStatuses: Readonly<Record<string, AcpToolCallStatus>>;
   /**
    * `compactionId` -> the message whose content carries its `data` part. Unlike
@@ -197,6 +200,7 @@ export const EMPTY_ACP_THREAD_STATE: AcpThreadState = {
   availableCommands: undefined,
   configOptions: undefined,
   usage: undefined,
+  prefill: undefined,
   toolCallStatuses: {},
   compactionMessages: {},
 };
@@ -666,6 +670,21 @@ const reduceSessionUpdate = (
       };
       return { ...state, usage };
     }
+    case "_prefill_progress": {
+      // crow extension: llama.cpp prompt-processing progress. `done` (the
+      // first generated token) retires the gauge; a turn that dies mid-
+      // prefill is cleared by the run-end / idle arms below.
+      if (update.done) {
+        return state.prefill === undefined ? state : { ...state, prefill: undefined };
+      }
+      const prefill: AcpPrefillProgress = {
+        processed: update.processed,
+        total: update.total,
+        cache: update.cache ?? null,
+        timeMs: update.timeMs ?? null,
+      };
+      return { ...state, prefill };
+    }
     // Context compaction. v2 has no capability handshake for it — agent2 emits
     // these unconditionally — so these two arms are the whole of the client's
     // side. Without them the updates fall to the default arm below, which reads
@@ -770,7 +789,7 @@ const reduceSessionUpdate = (
               },
               run: { type: "idle" },
             };
-        return settleCompactions(settled, status);
+        return settleCompactions({ ...settled, prefill: undefined }, status);
       }
       return state;
     }
@@ -891,6 +910,7 @@ export const reduceAcpThreadState = (
         run: { type: "idle" },
         replay: { type: "idle" },
         permissions: {},
+        prefill: undefined,
         toolCallStatuses: {},
         compactionMessages: {},
       };
@@ -991,6 +1011,7 @@ export const reduceAcpThreadState = (
         availableCommands: undefined,
         configOptions: undefined,
         usage: undefined,
+        prefill: undefined,
         toolCallStatuses: {},
         compactionMessages: {},
       };
@@ -1011,7 +1032,7 @@ export const reduceAcpThreadState = (
             },
             run: { type: "idle" as const },
           };
-      return settleCompactions(idle, status);
+      return settleCompactions({ ...idle, prefill: undefined }, status);
     }
 
     case "run-handoff": {

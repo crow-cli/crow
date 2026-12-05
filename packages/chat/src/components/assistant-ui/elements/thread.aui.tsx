@@ -21,6 +21,7 @@ import {
 } from "@/components/assistant-ui/elements/tool-group.aui";
 import { MessageError } from "@/components/assistant-ui/elements/message-error.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { PrefillGauge } from "@/components/prefill-gauge";
 import {
   QueueEditControls,
   SendNowButton,
@@ -535,6 +536,7 @@ const ComposerAction: FC<{ editor: QueueEditorApi }> = ({ editor }) => {
         <WorkingIndicator className="min-w-0" />
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
+        <PrefillGauge />
         <AuiIf condition={(s) => s.thread.capabilities.dictation}>
           <AuiIf condition={(s) => s.composer.dictation == null}>
             <ComposerPrimitive.Dictate asChild>

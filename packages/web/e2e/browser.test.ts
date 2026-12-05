@@ -185,6 +185,41 @@ describe("the built page, as an ACP client", () => {
     await page.screenshot({ path: "/tmp/error_bubble.png" });
   }, TIMEOUT);
 
+  test("the prefill gauge shows beside Send while a prompt processes, then retires", async () => {
+    // A llamacpp-typed agent reports prompt-processing progress before it
+    // generates. The gauge lives in the composer's right-hand action group
+    // (next to Send), fills with processed/total, and disappears on `done`.
+    const prefillAgent = startStubAgent({ port: 0, delay: 250, quiet: true, prefill: true });
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const p = await ctx.newPage();
+    try {
+      await p.goto(`${site.url}?url=${encodeURIComponent(prefillAgent.url)}`);
+      await until(() => p.getByTestId("connection-state").textContent(), "connected");
+      const box = p.getByRole("textbox", { name: "Message input" });
+      await box.fill("chew on this prompt");
+      await box.press("Enter");
+
+      const gauge = p.getByTestId("prefill-gauge");
+      await gauge.waitFor({ timeout: TIMEOUT });
+      const pct = Number(await gauge.getAttribute("data-pct"));
+      expect(Number.isFinite(pct)).toBe(true);
+
+      // It sits in the composer action row, in the right half — beside Send,
+      // not over on the left with the context gauge.
+      const wrapper = p.locator(".aui-composer-action-wrapper");
+      const wb = await wrapper.boundingBox();
+      const gb = await gauge.boundingBox();
+      expect(wb && gb && gb.x > wb.x + wb.width / 2).toBe(true);
+
+      // Once the reply lands the gauge is gone: `done` retired it.
+      await p.getByText("You said: chew on this prompt", { exact: true }).waitFor({ timeout: TIMEOUT });
+      await until(() => gauge.count(), 0, "the prefill gauge to retire");
+    } finally {
+      await ctx.close();
+      prefillAgent.stop();
+    }
+  }, TIMEOUT);
+
   test("the page ran without a console error", () => {
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);

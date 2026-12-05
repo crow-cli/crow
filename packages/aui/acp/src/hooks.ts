@@ -52,3 +52,9 @@ export const useAcpSetConfigOption = () =>
 
 /** Context-window and cost usage, when the agent reports it. */
 export const useAcpUsage = () => acpExtras.use((e) => e.usage, undefined);
+
+/**
+ * Live llama.cpp prompt-processing progress, while the server is chewing
+ * through a prompt. Undefined when not prefilling (the gauge hides).
+ */
+export const useAcpPrefill = () => acpExtras.use((e) => e.prefill, undefined);

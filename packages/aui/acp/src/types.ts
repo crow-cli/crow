@@ -202,6 +202,22 @@ export type AcpUsage = {
 };
 
 /**
+ * llama.cpp prompt-processing progress — `_prefill_progress`, a crow
+ * extension riding the schema's open `OtherSessionUpdate`. `processed/total`
+ * is the overall fraction; the timed work excludes the prompt cache, so the
+ * speed is `(processed - cache) / timeMs` tokens/ms. `done` arrives with the
+ * first generated token; the client retires the gauge on it (and on turn
+ * end, in case the stream died mid-prefill).
+ */
+export type AcpPrefillProgress = {
+  readonly processed: number;
+  readonly total: number;
+  readonly cache?: number | null;
+  readonly timeMs?: number | null;
+  readonly done?: boolean;
+};
+
+/**
  * Lifecycle state of a context compaction. The schema types it as an open
  * string: `in_progress` is the only non-terminal value, and an unrecognized
  * one is a future ACP status rather than an error, so it is spelled
@@ -290,6 +306,7 @@ export type AcpSessionUpdate =
       readonly updatedAt?: string | null;
     }
   | ({ readonly sessionUpdate: "usage_update" } & AcpUsage)
+  | ({ readonly sessionUpdate: "_prefill_progress" } & AcpPrefillProgress)
   | AcpV2StateUpdate
   | AcpV2MessageUpsert
   | AcpV2ToolCallContentChunkUpdate
@@ -508,4 +525,5 @@ export type AcpExtras = {
   readonly availableCommands: readonly AcpAvailableCommand[] | undefined;
   readonly configOptions: readonly AcpSessionConfigOption[] | undefined;
   readonly usage: AcpUsage | undefined;
+  readonly prefill: AcpPrefillProgress | undefined;
 };

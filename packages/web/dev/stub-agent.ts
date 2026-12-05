@@ -62,6 +62,10 @@ export type StubOptions = {
   chunk?: number;
   name?: string;
   quiet?: boolean;
+  /** Emit a llama.cpp-style prefill phase (`_prefill_progress` updates,
+   * 0% -> 100% -> done) before each reply, so the prefill gauge has
+   * something to show. Off by default: most proofs are about the reply. */
+  prefill?: boolean;
 };
 
 export type StubSessionSnapshot = {
@@ -133,6 +137,7 @@ export function startStubAgent(options: StubOptions = {}): StubAgent {
   const chunkSize = Math.max(1, options.chunk ?? 24);
   const agentName = options.name ?? "crow-stub-agent";
   const quiet = options.quiet ?? false;
+  const prefill = options.prefill ?? false;
 
   const sessions = new Map<string, Session>();
   const clients = new Set<ServerWebSocket<Conn>>();
@@ -232,6 +237,34 @@ export function startStubAgent(options: StubOptions = {}): StubAgent {
         content: { type: "text", text },
       }),
     );
+    if (prefill) {
+      // The crow extension a llamacpp-typed provider rides: prompt-processing
+      // progress inside ordinary notifications, retired by `done` once the
+      // first generated token is about to stream.
+      const total = 8000;
+      for (const [processed, timeMs] of [[0, 0], [4000, 4000], [8000, 8000]] as const) {
+        step(() =>
+          notify(ws, session.sessionId, {
+            sessionUpdate: "_prefill_progress",
+            processed,
+            total,
+            cache: 0,
+            timeMs,
+            done: false,
+          }),
+        );
+      }
+      step(() =>
+        notify(ws, session.sessionId, {
+          sessionUpdate: "_prefill_progress",
+          processed: total,
+          total,
+          cache: 0,
+          timeMs: 8000,
+          done: true,
+        }),
+      );
+    }
     for (const piece of chunkText(reply, chunkSize)) {
       step(() =>
         notify(ws, session.sessionId, {
