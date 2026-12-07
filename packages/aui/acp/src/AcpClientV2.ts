@@ -373,8 +373,18 @@ export class AcpClientV2 implements AcpClientLike {
           `cannot be opened.`,
       );
     }
-    const loaded = await this.resume(sessionId);
+    // Lock onto the target BEFORE the resume: the agent streams the replay as
+    // session/update before it answers, and the session lock in
+    // handleNotification must accept those frames for the incoming thread.
+    const previous = this._sessionId;
     this._sessionId = sessionId;
+    let loaded: AcpV2SessionResponse;
+    try {
+      loaded = await this.resume(sessionId);
+    } catch (error) {
+      this._sessionId = previous;
+      throw error;
+    }
     this.lostSessionId = undefined;
     this.sessionConfigOptions = loaded.configOptions ?? undefined;
     this.emitConnectionChange();
@@ -743,6 +753,12 @@ export class AcpClientV2 implements AcpClientLike {
       | undefined;
     if (!params?.update) return;
     if (params.sessionId === this.loadingSessionId) return;
+    // Session lock: this client presents exactly one thread, but the daemon
+    // streams updates for EVERY session the connection owns (a thread switch
+    // resumes the new one without closing the old). A foreign session's chunks
+    // must not paint into the visible thread, and a foreign idle must not
+    // settle this thread's prompt waiter.
+    if (params.sessionId !== this._sessionId) return;
     const update = this.mapSessionUpdate(params.update);
     this.consumeTurnBoundary(update);
     for (const listener of [...this.sessionUpdateListeners]) {
