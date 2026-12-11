@@ -85,6 +85,21 @@
   applied IN PLACE by `prepare_vscode.sh`; build.sh skips re-prepare when
   `vscode/.crow-prepared` matches the release (so live source edits are picked up on
   rebuild, but ALSO update the patch file for fresh prepares).
+- PATCH-FILE-ONLY EDITS ARE NEVER APPLIED: a patch written AFTER the last prepare
+  sits inert — build.sh skips re-prepare, so the live tree never sees it. This
+  shipped blank webviews over LAN http (patches 08/09 existed as files but
+  webviewElement.ts still hashed unconditionally; 127.0.0.1 is a secure context
+  so every e2e/smoke passed). After adding/editing a user patch, ALSO
+  `git apply` it in vscodium/vscode (check with `git apply --check` /
+  `--reverse --check` first). ALWAYS probe serve-web over the LAN IP, not just
+  loopback: crypto.subtle/service-worker behavior differs.
+- Web-only rebuild (no desktop/deb, ~10 min): in vscodium/vscode with node per
+  .nvmrc (fnm use), env SHOULD_BUILD=yes CI_BUILD=no OS_NAME=linux VSCODE_ARCH=x64
+  VSCODE_QUALITY=stable MAX_OLD_SPACE_SIZE=8192 GOMAXPROCS=nproc/3:
+  `npm run gulp compile-web && npm run gulp vscode-reh-web-linux-x64-min`.
+  The package step RIMRAFS vscode-reh-web-linux-x64/ — afterwards re-run
+  ../../bundle-exts.sh linux x64 (cached vsix) and re-copy crow-acp
+  (dist/ + media/ + package.json + LICENSE.md) from packages/vscode-acp.
 - `crow-cli install crow` builds from this checkout, installs the deb to /usr/share/crow
   (+ web/), launcher ~/.local/bin/crow. It skips building if a deb exists unless --rebuild.
 - serve-web/exthost logs: ~/.local/state/Crow/<TS>/exthost1/ (remoteexthost.log,
