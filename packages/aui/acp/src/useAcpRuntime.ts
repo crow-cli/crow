@@ -87,6 +87,13 @@ export type UseAcpRuntimeOptions = ExternalStoreSharedOptions & {
    */
   restoreOnConnect?: boolean;
   /**
+   * Mint a fresh session (`session/new`) as part of connecting, without
+   * restoring history — so the session's config options (model selector)
+   * exist before the first prompt. Ignored when `restoreOnConnect` is set.
+   * Defaults to false.
+   */
+  createOnConnect?: boolean;
+  /**
    * Let a send made while a turn is running wait in `composer.queue` and go
    * out as its own `session/prompt`, in order, as each turn settles. Off by
    * default: without it a mid-run send cancels the turn in flight, since an
@@ -255,6 +262,7 @@ export function useAcpRuntime(options: UseAcpRuntimeOptions): AssistantRuntime {
   const permissions = options.permissions;
   const autoConnect = options.autoConnect;
   const restoreOnConnect = options.restoreOnConnect;
+  const createOnConnect = options.createOnConnect;
 
   // Hosts write `onError: (error) => ...` inline, so both callbacks are read
   // through refs. Keying an effect on their identity instead re-runs it on
@@ -281,6 +289,7 @@ export function useAcpRuntime(options: UseAcpRuntimeOptions): AssistantRuntime {
         permissions,
         autoConnect,
         restoreOnConnect,
+        createOnConnect,
         onError: reportError,
         onCancel: reportCancel,
       });
@@ -298,6 +307,7 @@ export function useAcpRuntime(options: UseAcpRuntimeOptions): AssistantRuntime {
     reportCancel,
     reportError,
     restoreOnConnect,
+    createOnConnect,
   ]);
 
   const adapters = options.adapters;

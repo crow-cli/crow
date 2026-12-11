@@ -23,22 +23,24 @@ export function ChatThread({ composerStatus }: { composerStatus?: ComponentType 
     () => (composerStatus ? { ...THREAD_COMPONENTS, ComposerStatus: composerStatus } : THREAD_COMPONENTS),
     [composerStatus],
   );
-  // Connected without a session is a legitimate state: the harness-first flow
-  // mints the session lazily on the first prompt, so the composer must be
-  // usable before any sessionId exists.
+  // Connected without a session is a legitimate state (hosts may mint
+  // lazily), so the composer must be usable before any sessionId exists.
   if (connection !== "connected") return <p role="status" className="text-muted-foreground p-4 text-sm">Opening chat session…</p>;
   return <Thread components={components} />;
 }
 
 export function ChatSession({
-  url, cwd, mcpServers, protocol, restoreOnConnect = true, children,
+  url, cwd, mcpServers, protocol, restoreOnConnect = true, createOnConnect = false, children,
 }: {
   url: string;
   cwd: string;
   mcpServers: readonly AcpMcpServer[];
   protocol?: UseAcpRuntimeOptions["protocol"];
-  /** False mints the session lazily on the first prompt (harness-first flow). */
+  /** True restores the agent's latest session on connect (sidebar). */
   restoreOnConnect?: boolean;
+  /** True mints a fresh session on connect so config options (model
+   * selector) exist before the first prompt. Ignored when restoring. */
+  createOnConnect?: boolean;
   children: (error: string | null) => ReactNode;
 }) {
   useCollapseAllKey();
@@ -47,6 +49,7 @@ export function ChatSession({
     url, cwd, mcpServers, protocol,
     clientInfo: { name: "crow-chat", version: "0.1.0" },
     restoreOnConnect,
+    createOnConnect,
     adapters: { attachments: chatAttachments },
     unstable_enableMessageQueue: true,
     onError: (error) => {

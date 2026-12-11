@@ -1,9 +1,12 @@
 import { StrictMode, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { SettingsIcon } from "lucide-react";
 import { acpExtras, useAcpAgentCapabilities, useAcpSessionId } from "@assistant-ui/acp";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { ChatSession, ChatThread } from "@/components/chat-session";
 import { HarnessPicker, type HarnessInfo, type NewHarness } from "@/components/harness-picker";
+import { HarnessSettings } from "@/components/harness-settings";
+import { Button } from "@/components/ui/button";
 import { ModelSelector } from "@/components/model-selector";
 import { ContextGauge } from "@/components/context-meter";
 import { collapseAll } from "@/lib/collapse-all";
@@ -47,6 +50,35 @@ function ComposerStatus() {
       <ModelSelector className="max-w-40" />
       <ContextGauge />
     </>
+  );
+}
+
+/**
+ * The top-of-pane harness selector: every chat (sidebar included) shows which
+ * harness it runs and can switch — switching remounts the session on the new
+ * harness. The gear opens the settings surface (settings.json-backed).
+ */
+function HarnessHeader({ harnesses, value, onChange, onSettings }: {
+  harnesses: HarnessInfo[];
+  value: string;
+  onChange: (id: string) => void;
+  onSettings: () => void;
+}) {
+  return (
+    <header className="border-border flex items-center gap-1.5 border-b px-2 py-1">
+      <select
+        aria-label="Harness"
+        title="Harness this pane runs"
+        className="border-input bg-background min-w-0 flex-1 rounded-md border px-1.5 py-0.5 text-xs"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {harnesses.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}
+      </select>
+      <Button variant="ghost" size="sm" aria-label="Harness settings" title="Harness settings" onClick={onSettings}>
+        <SettingsIcon className="size-3.5" />
+      </Button>
+    </header>
   );
 }
 
@@ -199,6 +231,10 @@ function App() {
         : undefined,
   );
   const [addError, setAddError] = useState<string | null>(null);
+  // The settings surface overlays the chat without unmounting it — the
+  // session (and its transcript) survives a visit to settings.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   useEffect(() => {
     const onMessage = (event: MessageEvent<{ type?: string; harnesses?: HarnessInfo[]; defaultHarness?: string; id?: string; error?: string }>) => {
       switch (event.data?.type) {
@@ -214,6 +250,12 @@ function App() {
         case "harness-add-failed":
           setAddError(event.data.error ?? "Adding the harness failed.");
           break;
+        case "harness-saved":
+          setSettingsError(null);
+          break;
+        case "harness-write-failed":
+          setSettingsError(event.data.error ?? "Writing settings.json failed.");
+          break;
       }
     };
     window.addEventListener("message", onMessage);
@@ -223,30 +265,58 @@ function App() {
   const harness = harnessId ? harnesses.find((h) => h.id === harnessId) : undefined;
   return (
     <div className={`${dark ? "dark" : ""} h-full`}>
-      {harness ? (
-        <ChatSession
-          key={harness.id}
-          url={`${endpoint}${endpoint.includes("?") ? "&" : "?"}harness=${encodeURIComponent(harness.id)}`}
-          cwd={settings.cwd}
-          mcpServers={mcpServers}
-          protocol={harness.protocol}
-          // Attach panes must NOT restore the latest session: the stray
-          // resume would steal ownership of a session another pane owns
-          // (its updates would route here and vanish). The attach flow
-          // switches to the carried session itself.
-          restoreOnConnect={settings.host === "sidebar"}
-        >
-          {(error) => (
-            <>
-              <main aria-label="Crow ACP Chat" data-host={settings.host} className="crow-chat-layout flex h-full min-h-0 min-w-0 flex-col">
-                {error && <p role="alert" className="text-destructive border-b px-3 py-1.5 text-xs">{error}</p>}
-                <div className="min-h-0 flex-1"><ChatThread composerStatus={ComposerStatus} /></div>
-              </main>
-              <VscodeBridge />
-            </>
-          )}
-        </ChatSession>
-      ) : (
+      {harness && (
+        <div className={settingsOpen ? "hidden" : "flex h-full min-h-0 flex-col"}>
+          <HarnessHeader
+            harnesses={harnesses}
+            value={harness.id}
+            onChange={(id) => setHarnessId(id)}
+            onSettings={() => setSettingsOpen(true)}
+          />
+          <div className="min-h-0 flex-1">
+            <ChatSession
+              key={harness.id}
+              url={`${endpoint}${endpoint.includes("?") ? "&" : "?"}harness=${encodeURIComponent(harness.id)}`}
+              cwd={settings.cwd}
+              mcpServers={mcpServers}
+              protocol={harness.protocol}
+              // Attach panes must NOT restore the latest session: the stray
+              // resume would steal ownership of a session another pane owns
+              // (its updates would route here and vanish). The attach flow
+              // switches to the carried session itself.
+              restoreOnConnect={settings.host === "sidebar"}
+              // Editor panes mint on connect so the model selector exists
+              // before the first prompt. An attach that carries a session
+              // loads it itself.
+              createOnConnect={settings.host !== "sidebar" && !settings.attach?.sessionId}
+            >
+              {(error) => (
+                <>
+                  <main aria-label="Crow ACP Chat" data-host={settings.host} className="crow-chat-layout flex h-full min-h-0 min-w-0 flex-col">
+                    {error && <p role="alert" className="text-destructive border-b px-3 py-1.5 text-xs">{error}</p>}
+                    <div className="min-h-0 flex-1"><ChatThread composerStatus={ComposerStatus} /></div>
+                  </main>
+                  <VscodeBridge />
+                </>
+              )}
+            </ChatSession>
+          </div>
+        </div>
+      )}
+      {settingsOpen && (
+        <HarnessSettings
+          harnesses={harnesses}
+          defaultHarness={defaultHarness}
+          error={settingsError}
+          onClose={() => setSettingsOpen(false)}
+          onAdd={(harness) => vscode.postMessage({ type: "harness-add", harness, launch: false })}
+          onUpdate={(id, harness) => vscode.postMessage({ type: "harness-update", id, harness })}
+          onRemove={(id) => vscode.postMessage({ type: "harness-remove", id })}
+          onMakeDefault={(id) => vscode.postMessage({ type: "harness-default", id })}
+          onOpenFile={() => vscode.postMessage({ type: "settings" })}
+        />
+      )}
+      {!harness && !settingsOpen && (
         <HarnessPicker
           harnesses={harnesses}
           defaultHarness={defaultHarness}
@@ -254,7 +324,7 @@ function App() {
           onSelect={(id) => { setAddError(null); setHarnessId(id); }}
           onAdd={(harness: NewHarness, makeDefault: boolean) => vscode.postMessage({ type: "harness-add", harness, makeDefault })}
           onMakeDefault={(id) => vscode.postMessage({ type: "harness-default", id })}
-          onOpenSettings={() => vscode.postMessage({ type: "settings" })}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
       )}
     </div>

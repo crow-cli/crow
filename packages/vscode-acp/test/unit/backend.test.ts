@@ -407,3 +407,54 @@ describe("harness lifecycle (stdio)", () => {
   });
 });
 
+describe("live settings reload", () => {
+  const init = { protocolVersion: 2, info: { name: "t", version: "0" } };
+  const pidOf = (backend: Backend, id: string) =>
+    (backend.status().agents as any[]).find((x) => x.id === id)?.pid as number | undefined;
+
+  test("a changed recipe disposes its child; the next connection respawns it", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness("a"), stdioHarness("b")] });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const client = await connect(`${endpoint}?harness=a`);
+    await client.request("initialize", init);
+    const oldPid = pidOf(backend, "a");
+    expect(oldPid).toBeGreaterThan(0);
+    backend.setHarnesses([{ ...stdioHarness("a"), env: { CHANGED: "1" } }, stdioHarness("b")]);
+    await waitFor(() => client.isClosed, "pane close after recipe change");
+    expect(pidOf(backend, "a")).toBeUndefined();
+    const client2 = await connect(`${endpoint}?harness=a`);
+    await client2.request("initialize", init);
+    const newPid = pidOf(backend, "a");
+    expect(newPid).toBeGreaterThan(0);
+    expect(newPid).not.toBe(oldPid);
+  });
+
+  test("an unchanged recipe keeps its running child and its panes", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness("a")] });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const client = await connect(`${endpoint}?harness=a`);
+    await client.request("initialize", init);
+    const pid = pidOf(backend, "a");
+    expect(pid).toBeGreaterThan(0);
+    // Label is display-only: not part of the spawn recipe.
+    backend.setHarnesses([{ ...stdioHarness("a"), label: "Renamed" }]);
+    await sleep(150);
+    expect(client.isClosed).toBe(false);
+    expect(pidOf(backend, "a")).toBe(pid);
+  });
+
+  test("a removed harness closes its panes and disappears from status", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness("a"), stdioHarness("b")] });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const client = await connect(`${endpoint}?harness=a`);
+    await client.request("initialize", init);
+    expect(pidOf(backend, "a")).toBeGreaterThan(0);
+    backend.setHarnesses([stdioHarness("b")]);
+    await waitFor(() => client.isClosed, "pane close after harness removal");
+    expect((backend.status().agents as any[]).map((x) => x.id)).toEqual(["b"]);
+  });
+});
+

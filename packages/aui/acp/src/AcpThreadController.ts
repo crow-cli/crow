@@ -45,6 +45,13 @@ export type AcpThreadControllerOptions = {
    * prompt and `session/prompt` can never race `session/new`.
    */
   restoreOnConnect?: boolean | undefined;
+  /**
+   * Mint a fresh session (`session/new`) as part of connecting, without
+   * restoring history. Hosts that pick an agent server up front use this so
+   * the session's config options (model selector) exist before the first
+   * prompt. Ignored when `restoreOnConnect` is set.
+   */
+  createOnConnect?: boolean | undefined;
   onError?: ((error: Error) => void) | undefined;
   onCancel?: (() => void) | undefined;
 };
@@ -124,6 +131,7 @@ export class AcpThreadController implements AcpThreadControllerLike {
   private permissionsMode: AcpPermissionsMode;
   private autoConnect: boolean;
   private restoreOnConnect: boolean;
+  private createOnConnect: boolean;
   private onError: ((error: Error) => void) | undefined;
   private onCancel: (() => void) | undefined;
   private loadPromise: Promise<void> | undefined;
@@ -173,6 +181,7 @@ export class AcpThreadController implements AcpThreadControllerLike {
     this.permissionsMode = options.permissions ?? "ask";
     this.autoConnect = options.autoConnect ?? true;
     this.restoreOnConnect = options.restoreOnConnect ?? false;
+    this.createOnConnect = options.createOnConnect ?? false;
     this.onError = options.onError;
     this.onCancel = options.onCancel;
     this.state = createAcpThreadState();
@@ -251,6 +260,7 @@ export class AcpThreadController implements AcpThreadControllerLike {
     this.permissionsMode = options.permissions ?? "ask";
     this.autoConnect = options.autoConnect ?? true;
     this.restoreOnConnect = options.restoreOnConnect ?? false;
+    this.createOnConnect = options.createOnConnect ?? false;
     this.onError = options.onError;
     this.onCancel = options.onCancel;
     if (clientChanged) await this.attach();
@@ -559,6 +569,10 @@ export class AcpThreadController implements AcpThreadControllerLike {
         // can type, so the session id is on screen first and every update
         // of the first turn has a session to land in.
         if (this.restoreOnConnect) await this.restoreOrCreate();
+        else if (this.createOnConnect)
+          // Shares the switch lock so a delegation attach's switchToThread
+          // cannot interleave with the mint.
+          await this.withSwitchLock(() => this.ensureSession());
       } catch (error) {
         this.dispatch(this.connectionEvent("disconnected"));
         this.reportError(error);

@@ -108,8 +108,10 @@ async function checkHost(host: string, frame: Frame) {
   ];
   const snap = async () => new Map((await sessions(frame)).map((s) =>
     [s.sessionId, JSON.stringify([s.state, s.stopReason, s.lastAssistantMessage])]));
+  // Only a session that existed BEFORE the prompt counts: other panes mint
+  // eagerly now, and a fresh idle session elsewhere is not this turn settling.
   const settledSince = async (before: Map<string, string>) =>
-    (await sessions(frame)).find((s) => s.state === "idle" &&
+    (await sessions(frame)).find((s) => s.state === "idle" && before.has(s.sessionId) &&
       JSON.stringify([s.state, s.stopReason, s.lastAssistantMessage]) !== before.get(s.sessionId));
 
   let overflowed = false;

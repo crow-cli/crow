@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { Backend, type ClientBridge } from "./backend.js";
-import { settingsPath, loadSettings, resolveHarnesses, defaultHarnessId, mcpServers, watchSettings, addHarness, setDefaultHarness } from "./settings.js";
+import { settingsPath, loadSettings, resolveHarnesses, defaultHarnessId, mcpServers, watchSettings, addHarness, updateHarness, removeHarness, setDefaultHarness } from "./settings.js";
 
 /**
  * A short content hash for a webview asset. The webview's service worker caches
@@ -243,6 +243,25 @@ export function activate(context: vscode.ExtensionContext) {
 <div id="root"></div><script nonce="${nonce}" type="module" src="${asset("chat.js")}"></script>
 </body></html>`;
   }
+  /** One write path for every harness mutation: settings.json first, then
+   * the backend, then every open pane — the ack only fires after all three
+   * landed, so acting on it can never race a stale recipe. */
+  function writeHarnessSettings(
+    webview: vscode.Webview,
+    write: () => { type: string; id?: string } | undefined,
+    failType = "harness-write-failed",
+  ): void {
+    try {
+      const ack = write();
+      crowSettings = loadSettings(settingsFile);
+      backend.setHarnesses(resolveHarnesses(crowSettings), defaultHarnessId(crowSettings));
+      for (const wv of webviews.keys())
+        void wv.postMessage({ type: "harnesses", harnesses: backend.harnesses, defaultHarness: backend.defaultHarnessId });
+      if (ack) void webview.postMessage(ack);
+    } catch (err) {
+      void webview.postMessage({ type: failType, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
   function configure(owner: vscode.WebviewPanel | vscode.WebviewView, host: "editor" | "sidebar") {
     const webview = owner.webview;
     webview.options = { enableScripts: true, localResourceRoots: [root] };
@@ -257,35 +276,28 @@ export function activate(context: vscode.ExtensionContext) {
     }
     const listener = webview.onDidReceiveMessage((message: unknown) => {
       if (typeof message !== "object" || message === null || !("type" in message)) return;
-      const payload = message as { type: unknown; threads?: unknown; activeId?: unknown; canDelete?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown; id?: unknown; harness?: unknown; makeDefault?: unknown };
+      const payload = message as { type: unknown; threads?: unknown; activeId?: unknown; canDelete?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown; id?: unknown; harness?: unknown; makeDefault?: unknown; launch?: unknown };
       if (payload.type === "settings") {
         void openSettingsFile();
       } else if (payload.type === "harness-add") {
-        // The picker exists before any ACP connection, so harness writes ride
-        // postMessage instead of _crow/backend/* methods. Write settings.json
-        // synchronously and ack only after the backend knows the recipe —
-        // selecting on the ack can never race a bind fallback.
-        try {
+        // The picker/settings panel exist before any ACP connection, so
+        // harness writes ride postMessage instead of _crow/backend/* methods.
+        // The picker launches on the ack (harness-added); the settings panel
+        // only saves (launch === false -> harness-saved, pane stays put).
+        writeHarnessSettings(webview, () => {
           const added = addHarness(settingsFile, payload.harness);
           if (payload.makeDefault === true) setDefaultHarness(settingsFile, added.id);
-          crowSettings = loadSettings(settingsFile);
-          backend.setHarnesses(resolveHarnesses(crowSettings), defaultHarnessId(crowSettings));
-          for (const wv of webviews.keys())
-            void wv.postMessage({ type: "harnesses", harnesses: backend.harnesses, defaultHarness: backend.defaultHarnessId });
-          void webview.postMessage({ type: "harness-added", id: added.id });
-        } catch (err) {
-          void webview.postMessage({ type: "harness-add-failed", error: err instanceof Error ? err.message : String(err) });
-        }
+          return payload.launch === false ? { type: "harness-saved" } : { type: "harness-added", id: added.id };
+        }, payload.launch === false ? "harness-write-failed" : "harness-add-failed");
+      } else if (payload.type === "harness-update" && typeof payload.id === "string") {
+        const id = payload.id;
+        writeHarnessSettings(webview, () => { updateHarness(settingsFile, id, payload.harness); return { type: "harness-saved", id }; });
+      } else if (payload.type === "harness-remove" && typeof payload.id === "string") {
+        const id = payload.id;
+        writeHarnessSettings(webview, () => { removeHarness(settingsFile, id); return { type: "harness-saved", id }; });
       } else if (payload.type === "harness-default" && typeof payload.id === "string") {
-        try {
-          setDefaultHarness(settingsFile, payload.id);
-          crowSettings = loadSettings(settingsFile);
-          backend.setHarnesses(resolveHarnesses(crowSettings), defaultHarnessId(crowSettings));
-          for (const wv of webviews.keys())
-            void wv.postMessage({ type: "harnesses", harnesses: backend.harnesses, defaultHarness: backend.defaultHarnessId });
-        } catch (err) {
-          void webview.postMessage({ type: "harness-add-failed", error: err instanceof Error ? err.message : String(err) });
-        }
+        const id = payload.id;
+        writeHarnessSettings(webview, () => { setDefaultHarness(settingsFile, id); return undefined; }, "harness-add-failed");
       } else if (payload.type === "prompt-attached" && typeof payload.requestId === "string" && typeof payload.sessionId === "string") {
         // Consume the pending attach regardless of a delegation waiter: a
         // "move to editor" pane attaches with no waiter awaiting it.

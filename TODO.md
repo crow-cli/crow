@@ -1,67 +1,44 @@
 ## **DO NOT ASK USER FOR FEEDBACK — THIS IS THE USER FEEDBACK.**
 ## **DO NOT ASK USER FOR NEXT STEPS — THESE ARE THE NEXT STEPS.**
 
-# TODO — stdio-harness sprint (vscode-acp extension)
+User feedback on the stdio-harness dev instance (2026-12, three demands):
+1. "I don't see anything like that in the sidebar. it should be something we
+   select at top." → harness selector at the TOP of every chat pane, sidebar
+   included (sidebar keeps auto-launching the default, but shows the selector).
+2. "you seem to have gotten rid of the extension's settings entirely and
+   replaced with a view of the settings.json, which is a choice" → a real
+   settings UI (list/add/edit/delete harnesses, set default), still backed by
+   settings.json as the single source of truth. Raw-file link stays as an extra.
+3. "when I selected crow-cli v2, there's no model selector initially. we do in
+   fact need to connect and create an agent when we've chosen that agent server
+   so we can expose the model selector, otherwise we send first message to the
+   default model every time" → after a harness pick, connect AND session/new
+   immediately so configOptions/model selector exist BEFORE the first prompt.
+   Supersedes lazy-mint; the picker gate itself stays (no session before pick).
 
-User mandate (2026): the extension's ACP client is flaky (WebSocket-to-daemon
-connect failures, port cycling, developer-refresh fatigue). Make the extension
-backend a proper ACP client that spawns harness processes over STDIO, exactly
-like the Rust TUI (crates/crow-client) does from ~/.agents/crow/settings.json.
-New chat panes must NOT auto-create a session: show a harness picker (list from
-settings.json + create-new-harness form), then launch. settings.json is the
-single source of truth — the crowAcp.* VS Code settings split is a crucial
-error and must collapse into it.
+# TODO — UI feedback sprint
 
-(The previous v2-preview sprint recorded here is complete; preserved in git
-history.)
-
-## Scope
-
-- [x] settings.ts module in vscode-acp: read/patch-preserve/atomic-write
-      ~/.agents/crow/settings.json (mirror crates/crow-client/src/harness.rs +
-      app/settings_io.rs semantics: defaultHarness with legacy activeHarness
-      fallback, entries need id+command, unknown keys preserved). fs.watch for
-      live reload. Verify: unit tests (parse, patch, preserve, corrupt-file
-      quarantine not required — never rewrite wholesale).
-- [x] Stdio upstream transport
-      stdin/stdout, one multi-tenant child per harness, lazy spawn, stderr to
-      output channel, child exit closes only that harness's conns with a clear
-      reason; next demand respawns. No port cycling / waitReady / pidForPort in
-      spawn mode. Keep WS upstream for harness entries carrying `endpoint`
-      (external mode survives, configured in settings.json not VS Code).
-      Verify: stdio fake-agent unit tests + integration vs real crow-cli acp2
-      stdio (initialize, session/new, session/list).
-- [x] Harness routing:
-      URL); control conn uses defaultHarness; session→harness attribution for
-      resume/delegation. Backend methods: _crow/backend/harnesses (list+default),
-      _crow/backend/harness/add, _crow/backend/harness/default. Verify: unit
-      tests incl. delegation/loop suites still green.
-- [x] Extension wiring:
-      harnesses+defaultHarness into the settings blob; mcpServers comes from
-      settings.json (same shape as Rust mcp_supply); settings.json watch →
-      re-render without window reload; package.json contributes updated.
-      Verify: typecheck + unit tests + build.
-- [x] Chat webview: new editor pane without attach opens HarnessPicker (list +
-      new-harness form: id/label/command/args/env), no session until launch;
-      after pick, restoreOnConnect:false + lazy session/new on first prompt;
-      ChatThread renders composer without sessionId; attach flow bypasses
-      picker (backend supplies the session's harness). Sidebar keeps
-      restore-on-connect on defaultHarness. Verify: chat tests + typecheck.
-- [x] End-to-end: ALL 7 E2E SUITES PASS (harness-first, sidebar-controls,
-      editor-sessions, delegation-panes, ide-smoke, scroll-to-bottom,
-      error-bubble) vs repo-built REH + full Chromium. Picker → launch →
-      roundtrip; live settings.json edit reaches open picker; create-form
-      writes settings.json; delegation attach works; no orphan children.
-      Evidence: /tmp/harness-first-*.png, /tmp/delegation-*.png,
-      /tmp/error_bubble_*.png; server recipe in e2e/run-all.ts.
-
-## Key facts
-
-- crow-cli acp2 is stdio by default; --http is opt-in (cli/main.py:167).
-- Rust TUI harness semantics: crates/crow-client/src/harness.rs, runtime.rs,
-  app/settings_io.rs (patch-preserve, atomic rename).
-- Webview ACP runtime already supports restoreOnConnect:false + lazy
-  session/new (aui/acp useAcpRuntime.ts:86).
-- The flaky hop is upstream WS (spawnDaemon/waitReady/port cycling in
-  backend.ts); the webview↔extension loopback proxy is reliable and stays.
-- Headless-shell lies about postMessage — e2e must use full Chromium.
+- [x] Eager session on harness pick (2026-12: acp-create-on-connect.test.ts 4/4; e2e assertion updated, run pending): `createOnConnect` in AcpThreadController +
+      useAcpRuntime + ChatSession; editor panes mint on connect (attach-with-
+      session still loads its carried session). Verify: controller test over
+      FakeWs; harness-first e2e asserts session + model selector before prompt.
+- [x] Top-of-pane harness selector (2026-12: HarnessHeader in vscode.tsx, both hosts; e2e run pending): (sidebar AND editor): header select switches
+      harness (remounts ChatSession); gear button opens settings. Verify: e2e.
+- [x] Settings UI panel (2026-12: harness-settings.tsx + hidden-mounted chat; harness-settings.test.tsx 5/5): in the webview: harness list with edit/delete/set-
+      default, add form, "Open settings.json" link, close. ChatSession stays
+      mounted (hidden) while open — no lost chat. Verify: component tests + e2e.
+- [x] settings.ts writers (2026-12: settings.test.ts 21/21): updateHarness / removeHarness (atomic, unknown keys
+      survive, default falls back on delete). Verify: settings.test.ts.
+- [x] extension.ts: harness-update (2026-12: writeHarnessSettings shared path; typecheck green): / harness-remove postMessage handlers, shared
+      write→reload→setHarnesses→broadcast path, harness-saved /
+      harness-write-failed acks. Verify: typecheck + e2e round-trip.
+- [x] backend.setHarnesses (2026-12: backend.test.ts 27/27 incl. 3 reload tests): dispose children whose recipe changed or vanished
+      so an edited harness actually respawns. Verify: backend.test.ts.
+- [x] Extract shared HarnessForm (2026-12: picker tests 4/4, chat 133/133): (picker create + settings add/edit). Verify:
+      existing harness-picker tests still pass.
+- [x] Update harness-first e2e + new harness-settings e2e written & registered (2026-12; full run pending): (session-after-pick assertion flips) + new
+      harness-settings e2e registered in run-all. Verify: full e2e green.
+- [x] Gates (2026-12: base typecheck+94 unit+8 integration; chat typecheck+138; e2e ALL 8 PASS).
+- [x] Deploy to REH, restart the user's dev server (2026-12: hashes match, DEV SMOKE PASS on real settings — sidebar selector w/ 3 harnesses, model selector alibaba:qwen4-max before any prompt, settings panel round-trip; pid 1541280). Original note: (0.0.0.0:8088, real
+      settings, no CROW_HOME), playwright smoke. Verify: hashes match, 200.
+- [x] Commit with Session-Id trailer (2026-12).

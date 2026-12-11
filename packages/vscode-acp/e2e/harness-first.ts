@@ -6,8 +6,8 @@ import { findPickerFrame, pickHarness, DEFAULT_LABEL } from "./picker";
 // The sprint's core proof, against the real product (serve-web + full
 // Chromium — the headless shell lies about postMessage):
 //  1. a fresh editor pane shows the harness picker and creates NO session;
-//  2. picking launches the harness lazily — still no session until the first
-//     prompt, which then round-trips through the stdio child;
+//  2. picking connects AND mints a session eagerly — the model selector is
+//     visible BEFORE the first prompt, which round-trips through the child;
 //  3. editing settings.json live reaches an OPEN picker (no developer refresh);
 //  4. the create-harness form writes settings.json through the extension and
 //     launches the new recipe.
@@ -80,18 +80,20 @@ if ((st0.sessions as any[]).length !== 0) throw new Error("opening a pane auto-c
 log("picker shown; no session exists");
 await page.screenshot({ path: "/tmp/harness-first-1-picker.png" });
 
-// 2. pick -> composer, still no session (lazy mint on first prompt)
+// 2. pick -> connect + eager session/new: model selector BEFORE first prompt
 await picker.locator("li button").filter({ hasText: DEFAULT_LABEL }).first().click();
-await picker.locator("textarea").first().waitFor({ timeout: 90000 });
-await page.waitForTimeout(3000);
+await picker.locator('textarea[aria-label="Message input"]').waitFor({ timeout: 90000 });
+await picker.locator('[data-testid="model-selector"]').waitFor({ timeout: 30000 });
 const st1 = await backend(picker);
-if ((st1.sessions as any[]).length !== 0) throw new Error("picking a harness auto-created a session: " + JSON.stringify(st1.sessions));
-log("harness launched; composer ready; session still lazy");
+const minted = (st1.sessions as any[]).find((x) => x.harnessId === "crow-cli-v2");
+if (!minted) throw new Error("picking a harness did not mint a session: " + JSON.stringify(st1.sessions));
+log("harness launched; session", minted.sessionId, "minted eagerly; model selector visible");
 await picker.locator("textarea").first().fill("Reply with exactly: picker-one. Do not call any tools; reply directly.");
 await picker.locator("textarea").first().press("Enter");
 const one = await waitTurn(picker, "crow-cli-v2", "picker-one");
+if (one.sessionId !== minted.sessionId) throw new Error(`first prompt used a different session: ${one.sessionId} != ${minted.sessionId}`);
 await picker.locator('[data-role="assistant"]').getByText("picker-one", { exact: false }).first().waitFor({ timeout: 30000 });
-log("first prompt minted session", one.sessionId, "and round-tripped");
+log("first prompt round-tripped on the pre-minted session", one.sessionId);
 await page.screenshot({ path: "/tmp/harness-first-2-turn.png" });
 
 // 3. open a SECOND pane (picker), then edit settings.json live: the open

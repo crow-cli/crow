@@ -79,11 +79,22 @@ async function waitSession(frame: Frame, match: (s: any) => boolean, timeoutMs =
   }
 }
 async function mintNew(frame: Frame, known: string[], button: ReturnType<typeof page.locator>): Promise<string> {
+  // The pane minted eagerly on pick; that mint may still be in flight. Wait
+  // for an idle session of its own so the pre-click snapshot is complete —
+  // only a session appearing AFTER the click is the one New Session made.
+  const settleDeadline = Date.now() + 30000;
+  for (;;) {
+    const ss = ((await backend(frame)).status.sessions as any[]);
+    if (ss.some((s) => !known.includes(s.sessionId) && s.state === "idle")) break;
+    if (Date.now() > settleDeadline) throw new Error("pane never reached an idle session of its own");
+    await page.waitForTimeout(300);
+  }
+  const before = ((await backend(frame)).status.sessions as any[]).map((s) => s.sessionId);
   await button.click();
   const deadline = Date.now() + 30000;
   for (;;) {
     const ids = ((await backend(frame)).status.sessions as any[]).map((s) => s.sessionId);
-    const fresh = ids.find((id) => !known.includes(id));
+    const fresh = ids.find((id) => !known.includes(id) && !before.includes(id));
     if (fresh) return fresh;
     if (Date.now() > deadline) throw new Error("New Session never minted a session");
     await page.waitForTimeout(500);

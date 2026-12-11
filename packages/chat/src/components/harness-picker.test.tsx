@@ -136,7 +136,7 @@ describe("HarnessPicker", () => {
     expect(doc.querySelector('[role="alert"]')?.textContent).toContain("already exists");
     await click(act, byText(doc, "button", "Set default"));
     expect(calls.makeDefault).toEqual(["remote"]);
-    await click(act, byText(doc, "button", "Edit settings.json"));
+    await click(act, byText(doc, "button", "Harness settings"));
     expect(calls.settings).toBe(1);
     await act(async () => root.unmount());
   });

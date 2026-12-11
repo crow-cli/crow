@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 // Deploy the extension first: bun run package, then unzip the vsix and copy
 // extension/ over <reh>/extensions/crow-acp. grace-time 0 matters: the smoke
 // suite asserts harness children die with the extension host on disconnect.
-const SUITES = ["harness-first", "sidebar-controls", "editor-sessions", "delegation-panes", "ide-smoke", "scroll-to-bottom", "error-bubble"];
+const SUITES = ["harness-first", "harness-settings", "sidebar-controls", "editor-sessions", "delegation-panes", "ide-smoke", "scroll-to-bottom", "error-bubble"];
 const probe = await fetch("http://127.0.0.1:8088/").catch(() => undefined);
 if (!probe) {
   console.error("[e2e] REH server not reachable on 127.0.0.1:8088 — start it first (PLAN.md gate)");

@@ -113,17 +113,17 @@ log("sidebar session:", sOne.sessionId);
 // 2. editor pane client with its own turn; opening it makes it the active tab
 await palette("Crow ACP: Open Chat");
 const editor = await pickHarness(page, undefined, [sidebar]);
-// a freshly picked pane has NO session (lazy mint); the pane's own New
-// Session control mints one before the first turn
-await editorNew.click();
+// the picked pane minted its own session eagerly on connect — wait for that
+// mint to land (idle); it is the session the pane is on, distinct from the
+// sidebar's. (New Session itself is exercised in step 5.)
 let eNewId: string | undefined;
 const mintDeadline = Date.now() + 30000;
 while (Date.now() < mintDeadline && !eNewId) {
-  const ids = ((await backend(editor)).sessions as any[]).map((s) => s.sessionId);
-  eNewId = ids.find((id) => id !== sOne.sessionId);
+  const ss = ((await backend(editor)).sessions as any[]);
+  eNewId = ss.find((s) => s.sessionId !== sOne.sessionId && s.state === "idle")?.sessionId;
   if (!eNewId) await page.waitForTimeout(500);
 }
-if (!eNewId) throw new Error("editor New Session never minted its own session");
+if (!eNewId) throw new Error("editor pane never minted its own session");
 await send(editor, "Reply with exactly: editor-one. Do not call any tools; reply directly.");
 const eOne = await waitSession(editor, (s) => s.sessionId === eNewId && (s.lastAssistantMessage ?? "").includes("editor-one"));
 log("editor session:", eOne.sessionId);

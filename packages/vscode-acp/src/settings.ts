@@ -195,6 +195,40 @@ export function addHarness(file: string, raw: unknown): HarnessEntry {
   return e;
 }
 
+/** Replace the entry `id` in place, preserving every other key and the file
+ * order. The id itself is immutable — recipes are keyed by it everywhere
+ * (sessions, children, the default). Missing id is an error. */
+export function updateHarness(file: string, id: string, raw: unknown): HarnessEntry {
+  const e = validateHarness(raw);
+  if (e.id !== id) throw new Error(`harness id cannot change: ${id} -> ${e.id}`);
+  patchSettings(file, (doc) => {
+    const list = Array.isArray(doc.harnesses) ? doc.harnesses : [];
+    const idx = list.findIndex((item) => typeof item === "object" && item !== null && (item as any).id === id);
+    if (idx < 0) throw new Error(`harness not found: ${id}`);
+    const stored: Record<string, unknown> = { id: e.id, label: e.label, command: e.command, args: e.args, env: e.env };
+    if (e.endpoint) stored.endpoint = e.endpoint;
+    if ((raw as Record<string, unknown>).protocol != null) stored.protocol = e.protocol;
+    doc.harnesses = list.map((item, i) => (i === idx ? stored : item));
+  });
+  return e;
+}
+
+/** Drop the entry `id`. When it was the default, the default falls back to
+ * the first remaining harness (null when none is left — selects nothing). */
+export function removeHarness(file: string, id: string): void {
+  patchSettings(file, (doc) => {
+    const list = Array.isArray(doc.harnesses) ? doc.harnesses : [];
+    const remaining = list.filter((item) => !(typeof item === "object" && item !== null && (item as any).id === id));
+    if (remaining.length === list.length) throw new Error(`harness not found: ${id}`);
+    doc.harnesses = remaining;
+    if (doc.defaultHarness === id) {
+      const first = remaining.find((item) => typeof item === "object" && item !== null && typeof (item as any).id === "string");
+      doc.defaultHarness = first ? (first as any).id : null;
+    }
+    if (doc.activeHarness === id) delete doc.activeHarness;
+  });
+}
+
 /** Point `defaultHarness` at `id`, preserving every other key. */
 export function setDefaultHarness(file: string, id: string): void {
   patchSettings(file, (doc) => {

@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   loadSettings, resolveHarnesses, defaultHarnessId, selectedHarness, mcpServers,
-  patchSettings, addHarness, setDefaultHarness, watchSettings, validateHarness,
+  patchSettings, addHarness, updateHarness, removeHarness, setDefaultHarness, watchSettings, validateHarness,
 } from "../../src/settings.js";
 
 /**
@@ -139,6 +139,56 @@ describe("writing", () => {
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     expect(saved.defaultHarness).toBe("crow-cli");
     expect(saved.customKey).toBe(7);
+  });
+
+  test("updateHarness replaces in place, keeps order and unknown keys", () => {
+    const file = tmpSettings(CROW);
+    const updated = updateHarness(file, "crow-cli", { id: "crow-cli", label: "Renamed", command: "/bin/new", args: ["acp2", "--flag"], env: { A: "1" } });
+    expect(updated.label).toBe("Renamed");
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(saved.harnesses.map((h: any) => h.id)).toEqual(["crow-cli", "crow-cli-v2"]);
+    expect(saved.harnesses[0]).toEqual({ id: "crow-cli", label: "Renamed", command: "/bin/new", args: ["acp2", "--flag"], env: { A: "1" } });
+    expect(saved.harnesses[1].env).toEqual({ K: "v" });
+    expect(saved.defaultHarness).toBe("crow-cli-v2");
+    expect(saved.customKey).toBe(7);
+    expect(resolveHarnesses(loadSettings(file))[0].protocol).toBe(2);
+  });
+
+  test("updateHarness refuses a missing id or an id change, file untouched", () => {
+    const file = tmpSettings(CROW);
+    const before = fs.readFileSync(file, "utf8");
+    expect(() => updateHarness(file, "ghost", { id: "ghost", command: "/bin/x" })).toThrow(/not found/);
+    expect(() => updateHarness(file, "crow-cli", { id: "other", command: "/bin/x" })).toThrow(/cannot change/);
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+  });
+
+  test("removeHarness drops the entry and falls the default back to the first remaining", () => {
+    const file = tmpSettings(CROW);
+    removeHarness(file, "crow-cli-v2");
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(saved.harnesses.map((h: any) => h.id)).toEqual(["crow-cli"]);
+    expect(saved.defaultHarness).toBe("crow-cli");
+    expect(saved.customKey).toBe(7);
+  });
+
+  test("removing the last harness nulls the default; legacy activeHarness is cleaned", () => {
+    const file = tmpSettings(JSON.stringify({
+      harnesses: [{ id: "only", command: "/bin/x" }],
+      defaultHarness: "only", activeHarness: "only",
+    }));
+    removeHarness(file, "only");
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(saved.harnesses).toEqual([]);
+    expect(saved.defaultHarness).toBeNull();
+    expect(saved.activeHarness).toBeUndefined();
+    expect(defaultHarnessId(saved)).toBeUndefined();
+  });
+
+  test("removeHarness on a missing id throws and leaves the file alone", () => {
+    const file = tmpSettings(CROW);
+    const before = fs.readFileSync(file, "utf8");
+    expect(() => removeHarness(file, "ghost")).toThrow(/not found/);
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
   });
 
   test("a corrupt non-empty file is quarantined, not silently replaced", () => {

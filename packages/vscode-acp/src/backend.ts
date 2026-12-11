@@ -229,9 +229,27 @@ export class Backend {
     return this.opts.harnesses[0]?.id;
   }
 
-  /** Live settings reload: new recipes apply to the next connection; running
-   * children keep serving their sessions until the window closes. */
+  /** Live settings reload: unchanged recipes keep their running children;
+   * a changed or removed recipe disposes its child (links close, panes
+   * reconnect) so the next connection really runs the edited command. */
   setHarnesses(harnesses: HarnessEntry[], defaultHarness?: string): void {
+    const recipe = (h: HarnessEntry) => JSON.stringify([h.command, h.args, h.env, h.endpoint ?? null]);
+    const next = new Map(harnesses.map((h) => [h.id, h]));
+    for (const old of this.opts.harnesses) {
+      const cur = next.get(old.id);
+      if (cur && recipe(cur) === recipe(old)) continue;
+      const proc = this.procs.get(old.id);
+      if (proc) {
+        proc.dispose();
+        this.procs.delete(old.id);
+      }
+      this.endpointWatchers.get(old.id)?.stop();
+      this.endpointWatchers.delete(old.id);
+      this.endpointState.delete(old.id);
+      for (const conn of this.conns)
+        if (conn.harnessId === old.id) conn.down?.close(1011, cur ? "harness recipe changed" : "harness removed");
+      this.log(`harness ${old.id} ${cur ? "recipe changed; child respawns on next connection" : "removed"}`);
+    }
     this.opts.harnesses = harnesses;
     this.opts.defaultHarness = defaultHarness;
   }

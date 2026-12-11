@@ -68,6 +68,16 @@
 - e2e MCP calls must use settings.mcpEndpoint (carries ?tkn= in web); prompts
   expecting a direct reply must say "do not call tools" — qwen4-max otherwise
   "helpfully" delegates via crow_prompt when the cwd looks like a test.
+- EAGER MINT (UI-feedback sprint): editor panes session/new on connect
+  (createOnConnect) so the model selector exists before the first prompt;
+  sidebar still restores. e2e suites must NOT assume a picked pane has no
+  session: snapshot session ids BEFORE a New Session click and only count
+  ids appearing AFTER it; "turn settled" watches must ignore sessions that
+  did not exist before the prompt (another pane's eager mint is idle too).
+- Killing a proc.start'd crow-server by the returned pid kills only the
+  wrapper script — the node server-main.js child survives and keeps the
+  port (next start dies EADDRINUSE, or worse, 127.0.0.1 binds shadow the
+  0.0.0.0 dev server). Kill the node child pid from ps explicitly.
 
 ## Build / install
 - `packages/crow-gui/build.sh --deb` builds desktop + reh-web + .deb from the vendored
