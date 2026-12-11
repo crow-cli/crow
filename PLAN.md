@@ -1,30 +1,56 @@
 ## **DO NOT ASK USER FOR FEEDBACK — THIS IS THE USER FEEDBACK.**
 ## **DO NOT ASK USER FOR NEXT STEPS — THESE ARE THE NEXT STEPS.**
 
-# PLAN — v2-preview sprint (crow side mirror)
+# PLAN — stdio-harness sprint (vscode-acp extension)
 
-Master: /home/thomas/.agents/crow/src/crow-cli-v2-preview/PLAN.md (phases 1-6,
-item numbers identical). Work here on phases 2-5; phase 1 is the sibling
-worktree; phase 6 is both together. Mark both mirrors when an item completes.
+Scope: packages/vscode-acp + packages/chat ONLY. The Rust TUI is reference
+material for settings.json semantics, not a work target.
 
 Build/gates:
-    cargo test                       # crates/crow-client
-    bun run typecheck && bun test test/unit   # packages/vscode-acp
-    bun test                         # packages/aui/acp (where tests live)
+    cd packages/vscode-acp && bun run typecheck && bun test test/unit
+    bun test test/integration --timeout 120000
+    cd ../chat && bun run typecheck && bun test
+    bun run build   (vscode-acp)
 
-Trajectory: 2 -> 3 -> 4 -> 5 -> 6 (after master phase 1 lands).
+Trajectory: 1 -> 2 -> 3 -> 4 -> 5.
 
-- [x] 2.1 DONE 4d96115: crate 5.6.1; features stdio, process, unstable_protocol_v2, unstable_end_turn_token_usage; dropped unstable_session_compaction (fork not called via typed Rust SDK).
-- [x] 2.2 DONE 4d96115: v1::schema/v2::schema; root ErrorCode struct + consts; From<v1::Error> conversions.
-- [x] 2.3 DONE 4d96115: (Channel, Option<ConnectionDriver>); non_exhaustive configs; RawJsonRpcId/RawJsonRpcResponse; raw Builder::new guard-free. Verify: cargo test -j 2 960 passed.
-  Verify 2.x: cargo test green, no UX change; commit.
-- [x] 3.1 DONE c60e32b: palette reads name/description raw -> typed command + flat alpha.7 both land; characterization test.
-- [x] 3.2 DONE c60e32b: is_replay_complete closes window; resume-response fallback kept; test.
-- [x] 3.3 DONE c60e32b (Error arm landed in 4d96115): bare word + {error:{...}} -> error; unknown/future states never idle; tests.
-- [x] 3.4 DONE c60e32b: apply_setup reads availableCommands; compaction omitted-unchanged/null->in_progress; paused/background tolerated; tests. Verify: cargo test -j 2 966 passed.
-- [x] 4.1 DONE ba3d8f8.
-- [x] 4.2 DONE ba3d8f8.
-- [x] 5.1 DONE fb23db0.
-- [x] 5.2 DONE c4b8646 (eyeball at Phase 6).
-- [x] 6.1/6.2 DONE: beta.4 client <-> alpha.7 agent wire proof (/tmp/interop_wire.jsonl) + real crow-agent TUI PTY spawn of worktree crow-cli acp2 (/tmp/tui_pane.txt PONG). Web e2e error bubble green 7/7 x3, /tmp/error_bubble.png red bubble + copy top right (light+dark).
-- [x] 6.3 DONE: gates re-run, files marked, commits complete.
+## Phase 1 — settings.json module
+- [x] 1.1 DONE: src/settings.ts + 16 unit tests green (bun test test/unit/settings.test.ts): load/resolve harnesses (id+command required,
+      defaultHarness w/ legacy activeHarness fallback), patch-preserve atomic
+      write (tmp+rename), mcpServers passthrough. Unit tests: resolution,
+      preserve-unknown-keys, add-harness, set-default. Gate: bun test test/unit.
+
+## Phase 2 — stdio upstream
+- [ ] 2.1 Upstream transport seam in backend.ts: Conn takes a transport
+      (sendText/onFrame/onClose/close) instead of a raw WebSocket; WS impl kept
+      for `endpoint` harnesses; stdio impl = ndjson over child stdin/stdout.
+      Test: stdio fake-agent (test/fake-agent-stdio.ts, a spawned node script)
+      drives the existing backend unit suites. Gate: unit green.
+- [ ] 2.2 Per-harness child registry: lazy spawn on first demand, stderr→log,
+      exit closes that harness's conns (reason names the harness), respawn on
+      next demand; dispose kills children. Control conn = defaultHarness.
+      Gate: unit tests (spawn/exit/respawn, two harnesses isolated).
+- [ ] 2.3 Integration vs real crow-cli acp2 stdio: initialize + session/new +
+      session/list through Backend. Gate: bun test test/integration.
+
+## Phase 3 — extension wiring + settings collapse
+- [ ] 3.1 Backend methods _crow/backend/harnesses|/harness/add|/harness/default;
+      proxy URL ?harness=<id> binds the conn; session→harness attribution for
+      resume/attach. Gate: unit tests; delegation/loop suites green.
+- [ ] 3.2 extension.ts: read settings.json via settings.ts, watch file →
+      renderAll (no window reload); inject harnesses/defaultHarness/mcpServers
+      into blob; strip crowAcp.* contributes except cwd; delete
+      resolveServerEntry/daemonArgv legacy paths + their tests. Gate: typecheck
+      + unit + build.
+
+## Phase 4 — chat webview harness-first flow
+- [ ] 4.1 HarnessPicker component (list + new-harness form writing via backend
+      method); new editor pane without attach shows picker, mounts ChatSession
+      only after pick (?harness=id, restoreOnConnect:false); ChatThread renders
+      composer without sessionId; attach flow bypasses picker; sidebar keeps
+      restore on defaultHarness. Gate: chat tests + typecheck.
+
+## Phase 5 — end-to-end proof
+- [ ] 5.1 Build + package; serve-web e2e with full Chromium: picker → launch
+      crow-cli-v2 → prompt roundtrip; settings.json edit live-updates picker;
+      delegation attach still works. Evidence: screenshots + logs. Commit.
