@@ -95,45 +95,6 @@
           "command": "crowAcp.editor.settings",
           "when": "false"
         }
-      ],
-      "editor/title": [
-        {
-          "command": "crowAcp.editor.session.new",
-          "when": "activeWebviewPanelId == 'crowAcp.chat'",
-          "group": "navigation@1"
-        },
-        {
-          "command": "crowAcp.editor.session.switch",
-          "when": "activeWebviewPanelId == 'crowAcp.chat'",
-          "group": "navigation@2"
-        },
-        {
-          "command": "crowAcp.editor.settings",
-          "when": "activeWebviewPanelId == 'crowAcp.chat'",
-          "group": "navigation@3"
-        }
-      ],
-      "view/title": [
-        {
-          "command": "crowAcp.session.new",
-          "when": "view == crowAcp.sidebar",
-          "group": "navigation@1"
-        },
-        {
-          "command": "crowAcp.session.switch",
-          "when": "view == crowAcp.sidebar",
-          "group": "navigation@2"
-        },
-        {
-          "command": "crowAcp.moveToEditor",
-          "when": "view == crowAcp.sidebar",
-          "group": "navigation@3"
-        },
-        {
-          "command": "crowAcp.settings",
-          "when": "view == crowAcp.sidebar",
-          "group": "navigation@4"
-        }
       ]
     },
     "viewsContainers": {

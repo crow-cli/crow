@@ -77,7 +77,7 @@ if (banner) {
 
 // 2. open the Crow sidebar
 await page.keyboard.press("Control+Shift+P");
-await page.waitForTimeout(600);
+await page.locator(".quick-input-widget").waitFor({ timeout: 10000 });
 await page.keyboard.type("Crow ACP: Open Sidebar", { delay: 5 });
 await page.waitForTimeout(600);
 await page.keyboard.press("Enter");
@@ -203,7 +203,7 @@ await page.screenshot({ path: "/tmp/smoke-headed-pane.png" });
 // 6. reload window: the old harness child must die with the extension host,
 // and the reconnecting sidebar's restore demand spawns a fresh one
 await page.keyboard.press("Control+Shift+P");
-await page.waitForTimeout(600);
+await page.locator(".quick-input-widget").waitFor({ timeout: 10000 });
 await page.keyboard.type("Developer: Reload Window", { delay: 5 });
 await page.waitForTimeout(600);
 await page.keyboard.press("Enter");

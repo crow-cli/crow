@@ -276,9 +276,18 @@ export function activate(context: vscode.ExtensionContext) {
     }
     const listener = webview.onDidReceiveMessage((message: unknown) => {
       if (typeof message !== "object" || message === null || !("type" in message)) return;
-      const payload = message as { type: unknown; threads?: unknown; activeId?: unknown; canDelete?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown; id?: unknown; harness?: unknown; makeDefault?: unknown; launch?: unknown };
+      const payload = message as { type: unknown; threads?: unknown; activeId?: unknown; canDelete?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown; id?: unknown; harness?: unknown; makeDefault?: unknown; launch?: unknown; action?: unknown };
       if (payload.type === "settings") {
         void openSettingsFile();
+      } else if (payload.type === "toolbar" && typeof payload.action === "string") {
+        // The webview toolbar's session actions: same primitives the native
+        // commands use, acting on the pane the button sits in.
+        if (payload.action === "new") void webview.postMessage({ type: "new-thread" });
+        else if (payload.action === "history") pickSession(webview);
+        else if (payload.action === "move-to-editor") {
+          const sessionId = webviews.get(webview)?.sessions.activeId;
+          void vscode.commands.executeCommand("crowAcp.open", sessionId);
+        }
       } else if (payload.type === "harness-add") {
         // The picker/settings panel exist before any ACP connection, so
         // harness writes ride postMessage instead of _crow/backend/* methods.

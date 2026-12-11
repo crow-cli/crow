@@ -59,7 +59,9 @@ async function backend(frame: Frame): Promise<any> {
 }
 async function palette(command: string) {
   await page.keyboard.press("Control+Shift+P");
-  await page.waitForTimeout(600);
+  // sync on the widget, not a fixed sleep: under load the quick input can open
+  // late, and typed text then leaks into the focused chat composer as a prompt
+  await page.locator(".quick-input-widget").waitFor({ timeout: 10000 });
   await page.keyboard.type(command, { delay: 5 });
   await page.waitForTimeout(600);
   await page.keyboard.press("Enter");
@@ -154,7 +156,7 @@ log("sidebar session:", sOne.sessionId);
 // caller editor pane with two sessions; the first ends up inactive everywhere
 await palette("Crow ACP: Open Chat");
 const caller = await pickHarness(page, undefined, [sidebar]);
-const editorNew = page.locator('.part.editor a.action-label[aria-label="New Session"]').first();
+const editorNew = caller.locator('button[aria-label="New Session"]');
 const e1 = await mintNew(caller, [sOne.sessionId], editorNew);
 await send(caller, "Reply with exactly: editor-one. Do not call any tools; reply directly.");
 await waitSession(caller, (s) => s.sessionId === e1 && (s.lastAssistantMessage ?? "").includes("editor-one"));

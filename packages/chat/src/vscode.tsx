@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { SettingsIcon } from "lucide-react";
+import { ArrowRightIcon, HistoryIcon, PlusIcon, SettingsIcon } from "lucide-react";
 import { acpExtras, useAcpAgentCapabilities, useAcpSessionId } from "@assistant-ui/acp";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { ChatSession, ChatThread } from "@/components/chat-session";
@@ -54,27 +54,44 @@ function ComposerStatus() {
 }
 
 /**
- * The top-of-pane harness selector: every chat (sidebar included) shows which
- * harness it runs and can switch — switching remounts the session on the new
- * harness. The gear opens the settings surface (settings.json-backed).
+ * The single top toolbar of every chat pane (sidebar and editor alike):
+ * harness selector first, then the session actions that used to live in the
+ * native view/title and editor/title menus — new, history, move-to-editor
+ * (sidebar only) and the settings gear. Keeping them in one webview row is the
+ * only way the selector can sit NEXT to the actions: the native toolbar cannot
+ * host a dropdown. The actions ride postMessage so the extension keeps owning
+ * the session QuickPick and the move-to-editor flow.
  */
-function HarnessHeader({ harnesses, value, onChange, onSettings }: {
+function HarnessHeader({ harnesses, value, onChange, onSettings, host }: {
   harnesses: HarnessInfo[];
   value: string;
   onChange: (id: string) => void;
   onSettings: () => void;
+  host: "editor" | "sidebar";
 }) {
+  const action = (a: string) => () => vscode.postMessage({ type: "toolbar", action: a });
   return (
-    <header className="border-border flex items-center gap-1.5 border-b px-2 py-1">
+    <header className="border-border flex items-center gap-0.5 border-b px-2 py-1">
       <select
         aria-label="Harness"
         title="Harness this pane runs"
-        className="border-input bg-background min-w-0 flex-1 rounded-md border px-1.5 py-0.5 text-xs"
+        className="border-input bg-background mr-1 min-w-0 flex-1 rounded-md border px-1.5 py-0.5 text-xs"
         value={value}
         onChange={(e) => onChange(e.target.value)}
       >
         {harnesses.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}
       </select>
+      <Button variant="ghost" size="sm" aria-label="New Session" title="New Session" onClick={action("new")}>
+        <PlusIcon className="size-3.5" />
+      </Button>
+      <Button variant="ghost" size="sm" aria-label="Switch Session" title="Switch Session" onClick={action("history")}>
+        <HistoryIcon className="size-3.5" />
+      </Button>
+      {host === "sidebar" && (
+        <Button variant="ghost" size="sm" aria-label="Move to Editor" title="Move to Editor" onClick={action("move-to-editor")}>
+          <ArrowRightIcon className="size-3.5" />
+        </Button>
+      )}
       <Button variant="ghost" size="sm" aria-label="Harness settings" title="Harness settings" onClick={onSettings}>
         <SettingsIcon className="size-3.5" />
       </Button>
@@ -272,6 +289,7 @@ function App() {
             value={harness.id}
             onChange={(id) => setHarnessId(id)}
             onSettings={() => setSettingsOpen(true)}
+            host={settings.host}
           />
           <div className="min-h-0 flex-1">
             <ChatSession
@@ -294,7 +312,11 @@ function App() {
                 <>
                   <main aria-label="Crow ACP Chat" data-host={settings.host} className="crow-chat-layout flex h-full min-h-0 min-w-0 flex-col">
                     {error && <p role="alert" className="text-destructive border-b px-3 py-1.5 text-xs">{error}</p>}
-                    <div className="min-h-0 flex-1"><ChatThread composerStatus={ComposerStatus} /></div>
+                    {/* No composer autofocus: the composer mounts only when the
+                        connection turns ready, and grabbing focus then yanks it
+                        out of whatever the user is doing in the workbench
+                        (quick input, editor). The standalone app keeps it. */}
+                    <div className="min-h-0 flex-1"><ChatThread composerStatus={ComposerStatus} autoFocus={false} /></div>
                   </main>
                   <VscodeBridge />
                 </>

@@ -3,7 +3,7 @@ import { WebSocket } from "ws";
 import { mkdirSync } from "node:fs";
 import { pickHarness } from "./picker";
 
-// Regression: the sidebar's view/title controls must drive the SIDEBAR client
+// Regression: the sidebar's toolbar controls must drive the SIDEBAR client
 // and the editor tab's controls must drive that editor pane — never cross over
 // when both are open. Bug being regressed: a single command id resolved its
 // target via a focus heuristic (activeChat), so with an editor pane open every
@@ -58,7 +58,9 @@ async function backend(frame: Frame): Promise<any> {
 
 async function palette(command: string) {
   await page.keyboard.press("Control+Shift+P");
-  await page.waitForTimeout(600);
+  // sync on the widget, not a fixed sleep: under load the quick input can open
+  // late, and typed text then leaks into the focused chat composer as a prompt
+  await page.locator(".quick-input-widget").waitFor({ timeout: 10000 });
   await page.keyboard.type(command, { delay: 5 });
   await page.waitForTimeout(600);
   await page.keyboard.press("Enter");
@@ -83,11 +85,11 @@ async function waitSession(frame: Frame, match: (s: any) => boolean, timeoutMs =
 const userText = (frame: Frame, text: string) =>
   frame.locator('[data-role="user"]').getByText(text, { exact: false });
 
-// the same view/title action renders in the composite toolbar and the section
-// header; both invoke the same command, so either copy is a valid click target
-const sidebarNew = page.locator('.part.sidebar a.action-label[aria-label="New Session"]').first();
-const sidebarSwitch = page.locator('.part.sidebar a.action-label[aria-label="Switch Session"]').first();
-const editorNew = page.locator('.part.editor a.action-label[aria-label="New Session"]').first();
+// Session actions live in the webview's top toolbar next to the harness
+// selector (the native view/title and editor/title menus are gone), so clicks
+// must be scoped to the pane's own frame to prove per-client targeting.
+const newBtn = (frame: Frame) => frame.locator('button[aria-label="New Session"]');
+const switchBtn = (frame: Frame) => frame.locator('button[aria-label="Switch Session"]');
 
 await page.goto(IDE_URL, { waitUntil: "domcontentloaded" });
 await page.waitForSelector(".monaco-workbench", { timeout: 60000 });
@@ -129,13 +131,13 @@ const eOne = await waitSession(editor, (s) => s.sessionId === eNewId && (s.lastA
 log("editor session:", eOne.sessionId);
 await page.screenshot({ path: "/tmp/sidebar-1-before.png" });
 
-await sidebarNew.waitFor({ timeout: 15000 });
-await sidebarSwitch.waitFor({ timeout: 15000 });
-await editorNew.waitFor({ timeout: 15000 });
+await newBtn(sidebar).waitFor({ timeout: 15000 });
+await switchBtn(sidebar).waitFor({ timeout: 15000 });
+await newBtn(editor).waitFor({ timeout: 15000 });
 
 // 3. REGRESSION: sidebar New Session must mint the session in the SIDEBAR
 const idsBefore = ((await backend(sidebar)).sessions as any[]).map((s) => s.sessionId);
-await sidebarNew.click();
+await newBtn(sidebar).click();
 await page.waitForTimeout(3000);
 const idsAfter = ((await backend(sidebar)).sessions as any[]).map((s) => s.sessionId);
 const fresh = idsAfter.filter((id) => !idsBefore.includes(id));
@@ -155,7 +157,7 @@ if (await userText(editor, "editor-one").count() === 0) throw new Error("editor 
 if (await userText(editor, "sidebar-two").count() !== 0) throw new Error("sidebar turn leaked into the editor pane");
 
 // 4. REGRESSION: sidebar Switch Session lists and loads SIDEBAR sessions only
-await sidebarSwitch.click();
+await switchBtn(sidebar).click();
 const pick = page.locator(".quick-input-widget");
 await pick.waitFor({ timeout: 15000 });
 // the picker mirrors the agent's whole session list (shared history); the
@@ -172,7 +174,7 @@ await page.screenshot({ path: "/tmp/sidebar-3-after-switch.png" });
 // 5. editor controls still drive the editor pane, not the sidebar
 await page.locator(".part.editor .tab", { hasText: "Crow ACP Chat" }).first().click();
 await page.waitForTimeout(1000);
-await editorNew.click();
+await newBtn(editor).click();
 await page.waitForTimeout(3000);
 if (await userText(editor, "editor-one").count() !== 0) throw new Error("editor New Session did not reset the editor pane");
 if (await userText(sidebar, "sidebar-one").count() === 0) throw new Error("editor New Session mutated the SIDEBAR");

@@ -43,7 +43,9 @@ async function proxy(frame: Frame): Promise<any> {
 }
 async function palette(command: string) {
   await page.keyboard.press("Control+Shift+P");
-  await page.waitForTimeout(600);
+  // sync on the widget, not a fixed sleep: under load the quick input can open
+  // late, and typed text then leaks into the focused chat composer as a prompt
+  await page.locator(".quick-input-widget").waitFor({ timeout: 10000 });
   await page.keyboard.type(command, { delay: 5 });
   await page.waitForTimeout(600);
   await page.keyboard.press("Enter");

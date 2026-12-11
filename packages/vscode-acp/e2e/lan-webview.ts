@@ -26,7 +26,7 @@ if (await manage.waitFor({ timeout: 8000 }).then(() => true).catch(() => false))
   await page.waitForTimeout(5000);
 }
 await page.keyboard.press("Control+Shift+P");
-await page.waitForTimeout(600);
+await page.locator(".quick-input-widget").waitFor({ timeout: 10000 });
 await page.keyboard.type("Crow ACP: Open Sidebar", { delay: 5 });
 await page.waitForTimeout(600);
 await page.keyboard.press("Enter");
@@ -52,6 +52,14 @@ if (!sidebar) {
 await sidebar.locator('textarea[aria-label="Message input"]').waitFor({ timeout: 90000 });
 const options = await sidebar.locator('select[aria-label="Harness"] option').allTextContents();
 log("sidebar rendered; harness options:", JSON.stringify(options));
+// the session actions sit in the SAME webview row as the selector, and the
+// native view/title toolbar no longer duplicates them
+for (const label of ["New Session", "Switch Session", "Move to Editor", "Harness settings"]) {
+  await sidebar.locator(`button[aria-label="${label}"]`).waitFor({ timeout: 5000 });
+}
+if (await page.locator('.part.sidebar a.action-label[aria-label="New Session"]').count() !== 0)
+  throw new Error("native view/title toolbar still carries New Session");
+log("toolbar actions present next to the selector; native toolbar clean");
 await page.screenshot({ path: "/tmp/crow-lan-fixed.png" });
 const subtle = errors.filter((e) => e.includes("crypto.subtle"));
 if (subtle.length) throw new Error("crypto.subtle errors still present: " + subtle.join("; "));

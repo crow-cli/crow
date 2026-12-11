@@ -14,7 +14,7 @@ const THREAD_COMPONENTS = {
   ReasoningGroup: CollapseAwareReasoningGroup,
 } satisfies ThreadComponents;
 
-export function ChatThread({ composerStatus }: { composerStatus?: ComponentType | undefined }) {
+export function ChatThread({ composerStatus, autoFocus = true }: { composerStatus?: ComponentType | undefined; autoFocus?: boolean }) {
   const connection = useAcpConnectionState();
   // Compaction rides the thread as a named `data` part, which assistant-ui only
   // draws once a renderer is registered for that name.
@@ -26,7 +26,7 @@ export function ChatThread({ composerStatus }: { composerStatus?: ComponentType 
   // Connected without a session is a legitimate state (hosts may mint
   // lazily), so the composer must be usable before any sessionId exists.
   if (connection !== "connected") return <p role="status" className="text-muted-foreground p-4 text-sm">Opening chat session…</p>;
-  return <Thread components={components} />;
+  return <Thread components={components} autoFocus={autoFocus} />;
 }
 
 export function ChatSession({

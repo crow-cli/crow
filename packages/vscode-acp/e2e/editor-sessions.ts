@@ -50,7 +50,9 @@ async function backend(frame: Frame): Promise<{ port: number; status: any }> {
 
 async function palette(command: string) {
   await page.keyboard.press("Control+Shift+P");
-  await page.waitForTimeout(600);
+  // sync on the widget, not a fixed sleep: under load the quick input can open
+  // late, and typed text then leaks into the focused chat composer as a prompt
+  await page.locator(".quick-input-widget").waitFor({ timeout: 10000 });
   await page.keyboard.type(command, { delay: 5 });
   await page.waitForTimeout(600);
   await page.keyboard.press("Enter");
@@ -90,12 +92,12 @@ const { port } = await backend(chat);
 log("backend on port", port);
 await page.screenshot({ path: "/tmp/editor-1-open.png" });
 
-// the tab title must carry the session actions
-const newBtn = page.locator('a.action-label[aria-label="New Session"]').first();
-const switchBtn = page.locator('a.action-label[aria-label="Switch Session"]').first();
+// the pane's top toolbar must carry the session actions next to the selector
+const newBtn = chat.locator('button[aria-label="New Session"]');
+const switchBtn = chat.locator('button[aria-label="Switch Session"]');
 await newBtn.waitFor({ timeout: 15000 });
 await switchBtn.waitFor({ timeout: 15000 });
-log("editor tab title shows New Session + Switch Session buttons");
+log("editor toolbar shows New Session + Switch Session buttons");
 
 // 2. first turn in the pane's own client
 await chat.locator("textarea").first().fill("Reply with exactly: editor-one. Do not call any tools; reply directly.");
@@ -105,7 +107,7 @@ log("session one:", one.sessionId, one.lastAssistantMessage);
 await chat.locator('[data-role="assistant"]').getByText("editor-one", { exact: false }).first().waitFor({ timeout: 30000 });
 await page.screenshot({ path: "/tmp/editor-2-first-turn.png" });
 
-// 3. NEW SESSION via the tab title button
+// 3. NEW SESSION via the toolbar button
 const idsBefore = ((await backend(chat)).status.sessions as any[]).map((s) => s.sessionId);
 await newBtn.click();
 await page.waitForTimeout(3000);
@@ -130,7 +132,7 @@ log("session two replied:", two.lastAssistantMessage);
 await chat.locator('[data-role="assistant"]').getByText("editor-two", { exact: false }).first().waitFor({ timeout: 30000 });
 await page.screenshot({ path: "/tmp/editor-3-new-session.png" });
 
-// 4. LOAD PREVIOUS SESSION via the tab title history button -> quick pick
+// 4. LOAD PREVIOUS SESSION via the toolbar history button -> quick pick
 await switchBtn.click();
 const pick = page.locator(".quick-input-widget");
 await pick.waitFor({ timeout: 15000 });
