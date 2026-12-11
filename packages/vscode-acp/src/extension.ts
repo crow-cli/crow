@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { Backend, resolveServerEntry, type ClientBridge } from "./backend.js";
+import { Backend, type ClientBridge } from "./backend.js";
+import { settingsPath, loadSettings, resolveHarnesses, defaultHarnessId, mcpServers, watchSettings } from "./settings.js";
 
 /**
  * A short content hash for a webview asset. The webview's service worker caches
@@ -79,7 +80,6 @@ function promptText(prompt: unknown): string {
 
 export function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel("Crow ACP");
-  const startupConfig = vscode.workspace.getConfiguration("crowAcp");
   let backendError: string | undefined;
   type ChatEntry = { host: "editor" | "sidebar"; cleanup: vscode.Disposable; sessions: SessionState; panel?: vscode.WebviewPanel };
   const webviews = new Map<vscode.Webview, ChatEntry>();
@@ -100,7 +100,7 @@ export function activate(context: vscode.ExtensionContext) {
   const attachWaiters = new Map<string, AttachWaiter>();
   const sendWaiters = new Map<string, { resolve: () => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   const attachedClients = new Map<string, vscode.Webview>();
-  const panelAttach = new Map<vscode.Webview, { requestId: string; sessionId?: string }>();
+  const panelAttach = new Map<vscode.Webview, { requestId: string; sessionId?: string; harnessId?: string }>();
   let requestSeq = 0;
   const nextRequestId = () => `crow-${++requestSeq}-${Date.now()}`;
 
@@ -126,7 +126,7 @@ export function activate(context: vscode.ExtensionContext) {
     }
     return fallback;
   }
-  function openChatPane(attach: { requestId: string; sessionId?: string }, column: vscode.ViewColumn = vscode.ViewColumn.Beside): void {
+  function openChatPane(attach: { requestId: string; sessionId?: string; harnessId?: string }, column: vscode.ViewColumn = vscode.ViewColumn.Beside): void {
     const pane = vscode.window.createWebviewPanel("crowAcp.chat", "Crow ACP Chat", column, {
       retainContextWhenHidden: true,
     });
@@ -161,7 +161,7 @@ export function activate(context: vscode.ExtensionContext) {
       });
       const owner = sessionId ? webviewForSession(sessionId) : undefined;
       if (owner) void owner.postMessage({ type: "prompt-attach", requestId, sessionId });
-      else openChatPane({ requestId, sessionId });
+      else openChatPane({ requestId, sessionId, harnessId: sessionId ? backend.harnessOf(sessionId) : undefined });
       return promise;
     },
     async send(sessionId, prompt) {
@@ -181,17 +181,16 @@ export function activate(context: vscode.ExtensionContext) {
     },
   };
 
-  // The paste-able crowAcp.server entry wins field by field; the individual
-  // settings above remain the fallback. Captured at activation like the rest
-  // of the backend options — applies on window reload.
-  const serverOverride = resolveServerEntry(startupConfig.get("server"));
+  // settings.json is the single source of truth (shared with the Rust TUI):
+  // harness recipes, the default harness, and the MCP tool supply. VS Code
+  // settings carry only the IDE-local cwd. The file is watched live — edits
+  // reach open panes without a window reload.
+  const settingsFile = settingsPath();
+  let crowSettings = loadSettings(settingsFile);
   const backend = new Backend({
     log: (line) => output.appendLine(line),
-    cliCommand: serverOverride.cliCommand ?? startupConfig.get<string[]>("cliCommand") ?? ["crow-cli"],
-    firstPort: serverOverride.firstPort ?? startupConfig.get<number>("port") ?? 2771,
-    external: serverOverride.external ?? (startupConfig.get<string>("backend") === "external" ? startupConfig.get<string>("endpoint") : undefined),
-    extraArgs: serverOverride.extraArgs ?? (startupConfig.get<string>("model") ? ["--model", startupConfig.get<string>("model")!] : undefined),
-    configError: serverOverride.configError,
+    harnesses: resolveHarnesses(crowSettings),
+    defaultHarness: defaultHarnessId(crowSettings),
     clientBridge,
     // serve-web: the webview runs in the user's browser, not on this machine —
     // the proxy must be reachable over the network (token-gated in Backend).
@@ -202,7 +201,7 @@ export function activate(context: vscode.ExtensionContext) {
     const folder = vscode.window.activeTextEditor
       ? vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri)
       : undefined;
-    const cwd = serverOverride.cwd || config.get<string>("cwd") || (folder ?? vscode.workspace.workspaceFolders?.[0])?.uri.fsPath;
+    const cwd = config.get<string>("cwd") || (folder ?? vscode.workspace.workspaceFolders?.[0])?.uri.fsPath;
     if (!cwd) {
       webview.html = '<html><body><p>Open a workspace folder or set <code>crowAcp.cwd</code> to use Crow ACP Chat.</p></body></html>';
       return;
@@ -220,12 +219,16 @@ export function activate(context: vscode.ExtensionContext) {
     // the webview service worker (the base href stays a clean directory URI).
     const asset = (file: string) =>
       `${uri(file)}?v=${assetVersion(vscode.Uri.joinPath(root, file).fsPath)}`;
+    const supply = mcpServers(crowSettings);
     const settings = JSON.stringify({
       host,
       endpoint,
       cwd,
-      protocol: config.get<string>("protocol"),
-      mcpConfig: serverOverride.mcpConfig ?? config.get<string>("mcpConfig"),
+      harnesses: backend.harnesses,
+      defaultHarness: backend.defaultHarnessId,
+      // Absent mcpServers: crow-cli merges its own config.yaml supply, the
+      // same fall-through the Rust TUI uses.
+      mcpConfig: supply ? JSON.stringify(supply) : "",
       mcpEndpoint: backend.mcpEndpoint,
       attach: panelAttach.get(webview),
     }).replace(/</g, "\\u003c");
@@ -256,7 +259,7 @@ export function activate(context: vscode.ExtensionContext) {
       if (typeof message !== "object" || message === null || !("type" in message)) return;
       const payload = message as { type: unknown; threads?: unknown; activeId?: unknown; canDelete?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown };
       if (payload.type === "settings") {
-        void vscode.commands.executeCommand("workbench.action.openSettings", "@ext:crow-ai.crow-acp");
+        void openSettingsFile();
       } else if (payload.type === "prompt-attached" && typeof payload.requestId === "string" && typeof payload.sessionId === "string") {
         // Consume the pending attach regardless of a delegation waiter: a
         // "move to editor" pane attaches with no waiter awaiting it.
@@ -317,6 +320,22 @@ export function activate(context: vscode.ExtensionContext) {
   function renderAll() {
     for (const [webview, { host }] of webviews) render(webview, host);
   }
+  /** The settings command opens the source of truth itself, not a VS Code
+   * settings UI that no longer carries these values. */
+  function openSettingsFile(): void {
+    void vscode.workspace.openTextDocument(vscode.Uri.file(settingsFile)).then(
+      (doc) => vscode.window.showTextDocument(doc),
+      () => vscode.window.showErrorMessage(`Cannot open ${settingsFile}`),
+    );
+  }
+  // Live settings reload: new recipes reach open panes over postMessage — no
+  // HTML re-render, so no chat loses its place, and no window reload.
+  const stopSettingsWatch = watchSettings(settingsFile, () => {
+    crowSettings = loadSettings(settingsFile);
+    backend.setHarnesses(resolveHarnesses(crowSettings), defaultHarnessId(crowSettings));
+    for (const webview of webviews.keys())
+      void webview.postMessage({ type: "harnesses", harnesses: backend.harnesses, defaultHarness: backend.defaultHarnessId });
+  });
   /** Controls act on the client they sit above: sidebar menus resolve the
       sidebar webview, editor/title menus resolve the active editor chat tab. */
   function sidebarWebview(): vscode.Webview | undefined {
@@ -347,8 +366,7 @@ export function activate(context: vscode.ExtensionContext) {
       vscode.commands.registerCommand(prefix + "collapseAll", () => {
         resolve()?.postMessage({ type: "collapse-all" });
       }),
-      vscode.commands.registerCommand(prefix + "settings", () =>
-        vscode.commands.executeCommand("workbench.action.openSettings", "@ext:crow-ai.crow-acp")),
+      vscode.commands.registerCommand(prefix + "settings", () => openSettingsFile()),
     ];
   }
   /** The session dropdown behind the view title's history icon: new, switch
@@ -398,6 +416,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     output,
     backend,
+    { dispose: stopSettingsWatch },
     vscode.window.registerWebviewViewProvider("crowAcp.sidebar", {
       resolveWebviewView(view) {
         configure(view, "sidebar");
@@ -421,7 +440,7 @@ export function activate(context: vscode.ExtensionContext) {
       // open a fresh pane on whatever the runtime restores.
       if (sessionId) {
         // Move-to-editor: insert into the active group, not a new split.
-        openChatPane({ requestId: nextRequestId(), sessionId }, vscode.ViewColumn.Active);
+        openChatPane({ requestId: nextRequestId(), sessionId, harnessId: backend.harnessOf(sessionId) }, vscode.ViewColumn.Active);
         return;
       }
       newChatPane(vscode.ViewColumn.Beside);

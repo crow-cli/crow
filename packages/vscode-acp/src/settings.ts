@@ -23,6 +23,9 @@ export type HarnessEntry = {
   env: Record<string, string>;
   /** Proxy an existing daemon instead of spawning (extension-only extra). */
   endpoint?: string;
+  /** ACP protocol version: explicit entry field, else inferred from args
+   * (`acp2` -> 2, `acp` -> 1), else 2. */
+  protocol: 1 | 2;
 };
 
 export function crowHome(): string {
@@ -84,7 +87,9 @@ function entry(raw: unknown): HarnessEntry | undefined {
   // npx re-resolves the package per spawn; drop the host's offline pins the
   // same way the TUI does.
   if (isNpx(command)) args = args.filter((a) => a !== "--yes" && a !== "--prefer-offline");
-  return { id, label, command, args, env: envPairs(doc.env), ...(endpoint ? { endpoint } : {}) };
+  const declared = doc.protocol === 1 || doc.protocol === "1" ? 1 : doc.protocol === 2 || doc.protocol === "2" ? 2 : undefined;
+  const protocol: 1 | 2 = declared ?? (args.includes("acp") && !args.includes("acp2") ? 1 : 2);
+  return { id, label, command, args, env: envPairs(doc.env), protocol, ...(endpoint ? { endpoint } : {}) };
 }
 
 /** Every harness the file offers, in file order. */
@@ -184,6 +189,7 @@ export function addHarness(file: string, raw: unknown): HarnessEntry {
       throw new Error(`harness id already exists: ${e.id}`);
     const stored: Record<string, unknown> = { id: e.id, label: e.label, command: e.command, args: e.args, env: e.env };
     if (e.endpoint) stored.endpoint = e.endpoint;
+    if ((raw as Record<string, unknown>).protocol != null) stored.protocol = e.protocol;
     doc.harnesses = [...list, stored];
   });
   return e;

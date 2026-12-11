@@ -1,9 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as net from "node:net";
-import * as os from "node:os";
 import { watchPid, pidForPort, type PidWatcher } from "./pidfd.js";
 import { attachMcp } from "./mcp.js";
+import { AgentProc, StdioLink, type Upstream } from "./agent-proc.js";
+import type { HarnessEntry } from "./settings.js";
 import * as http from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 
@@ -20,13 +20,10 @@ export type SessionInfo = {
 
 export type BackendOptions = {
   log: (line: string) => void;
-  /** argv that runs crow-cli, e.g. ["uv", "--project", "<src>", "run", "crow-cli"]. */
-  cliCommand: string[];
-  firstPort: number;
-  /** Proxy this daemon instead of spawning one. */
-  external?: string;
-  /** Extra argv appended after `acp2 --http --host --port` (e.g. --model). */
-  extraArgs?: string[];
+  /** Harness recipes from settings.json, in file order. */
+  harnesses: HarnessEntry[];
+  /** The id `defaultHarness` selects; absent means the first harness. */
+  defaultHarness?: string;
   /** Visible-chat seam. When present, prompts are delivered through the
    * webview that owns the session (or a freshly opened editor pane) instead
    * of the headless control connection — every delegated turn is on screen. */
@@ -35,9 +32,6 @@ export type BackendOptions = {
    * "0.0.0.0" when the chat webview runs on another machine (serve-web); the
    * proxy then requires its capability token on every request. */
   listenHost?: string;
-  /** A malformed crowAcp.server entry: start fails with this message instead
-   * of spawning a daemon from settings the user did not intend. */
-  configError?: string;
 };
 
 export type ClientBridge = {
@@ -50,88 +44,6 @@ export type ClientBridge = {
    * the same path a typed message takes. */
   send(sessionId: string, prompt: unknown): Promise<void>;
 };
-
-/**
- * The paste-able `crowAcp.server` entry, MCP-server style: `command` is the
- * executable, `args` is the rest of the command line. A non-empty entry
- * overrides the individual crowAcp.* settings field by field; absent fields
- * keep the legacy setting. `endpoint` selects external (proxy an existing
- * daemon); otherwise the entry spawns, `model`/`port` feed the daemon argv,
- * `cwd`/`mcpServers` feed the webview. Malformed entries yield `configError`,
- * which fails backend start with the message instead of silently spawning
- * the wrong daemon.
- */
-export type ServerOverride = {
-  external?: string;
-  cliCommand?: string[];
-  firstPort?: number;
-  extraArgs?: string[];
-  cwd?: string;
-  mcpConfig?: string;
-  configError?: string;
-};
-
-export function resolveServerEntry(raw: unknown): ServerOverride {
-  if (raw === undefined || raw === null) return {};
-  if (typeof raw !== "object" || Array.isArray(raw))
-    return { configError: "crowAcp.server must be a JSON object" };
-  const entry = raw as Record<string, unknown>;
-  if (Object.keys(entry).length === 0) return {};
-  const bad = (msg: string): ServerOverride => ({ configError: `crowAcp.server: ${msg}` });
-
-  if ("endpoint" in entry) {
-    if (typeof entry.endpoint !== "string" || !entry.endpoint)
-      return bad("endpoint must be a non-empty string");
-    return { external: entry.endpoint };
-  }
-
-  const out: ServerOverride = {};
-  if ("command" in entry) {
-    if (typeof entry.command !== "string" || !entry.command)
-      return bad("command must be a non-empty string");
-    if (entry.args !== undefined && (!Array.isArray(entry.args) || entry.args.some((a) => typeof a !== "string")))
-      return bad("args must be an array of strings");
-    out.cliCommand = [entry.command, ...((entry.args as string[] | undefined) ?? [])];
-  } else if (entry.args !== undefined) {
-    return bad("args needs a command");
-  }
-  if ("model" in entry) {
-    if (typeof entry.model !== "string") return bad("model must be a string");
-    if (entry.model) out.extraArgs = ["--model", entry.model];
-  }
-  if ("extraArgs" in entry) {
-    if (!Array.isArray(entry.extraArgs) || entry.extraArgs.some((a) => typeof a !== "string"))
-      return bad("extraArgs must be an array of strings");
-    out.extraArgs = [...(out.extraArgs ?? []), ...(entry.extraArgs as string[])];
-  }
-  if ("port" in entry) {
-    if (typeof entry.port !== "number" || !Number.isInteger(entry.port) || entry.port <= 0 || entry.port > 65535)
-      return bad("port must be an integer in 1..65535");
-    out.firstPort = entry.port;
-  }
-  if ("cwd" in entry) {
-    if (typeof entry.cwd !== "string") return bad("cwd must be a string");
-    if (entry.cwd) out.cwd = entry.cwd;
-  }
-  if ("mcpServers" in entry) {
-    if (typeof entry.mcpServers !== "object" || entry.mcpServers === null || Array.isArray(entry.mcpServers))
-      return bad("mcpServers must be a name-to-server mapping");
-    out.mcpConfig = JSON.stringify(entry.mcpServers);
-  }
-  return out;
-}
-
-/** Full spawn argv for the daemon, MCP-style: `cliCommand` is command + args
- * exactly as configured. `acp2` is inserted only when the args don't already
- * carry it, so both {"command":"crow-cli","args":[]} and
- * {"command":"crow-cli","args":["acp2","--debug"]} spawn a single acp2. The
- * transport flags are appended last so they win over any the user supplied. */
-export function daemonArgv(cliCommand: string[], port: number, extraArgs?: string[]): string[] {
-  const [cmd, ...rest] = cliCommand;
-  if (!cmd) throw new Error("cliCommand is empty");
-  const base = rest.includes("acp2") ? rest : [...rest, "acp2"];
-  return [cmd, ...base, "--http", "--host", "127.0.0.1", "--port", String(port), ...(extraArgs ?? [])];
-}
 
 class Emitter<T> {
   private listeners = new Set<(value: T) => void>();
@@ -157,9 +69,11 @@ type Pending = { resolve: (value: any) => void; reject: (err: Error) => void };
 type TurnWaiter = Pending & { cancel: () => void };
 
 /**
- * One upstream daemon connection, optionally paired with a downstream webview
- * socket. Frames pass through verbatim; the backend parses copies to track
- * sessions. Backend-originated requests use string ids (`crow-backend-N`) so they
+ * One upstream agent connection, optionally paired with a downstream webview
+ * socket. The upstream is either a stdio link multiplexed over a shared
+ * harness child (AgentProc) or a WebSocket to an `endpoint` harness. Frames
+ * pass through verbatim; the backend parses copies to track sessions.
+ * Backend-originated requests use string ids (`crow-backend-N`) so they
  * cannot collide with the webview's numeric id counter, and their responses
  * are consumed here instead of reaching the webview.
  */
@@ -177,7 +91,8 @@ class Conn {
   constructor(
     private readonly backend: Backend,
     readonly down: WebSocket | null,
-    readonly up: WebSocket,
+    readonly up: Upstream,
+    readonly harnessId: string,
   ) {
     up.on("open", () => {
       this.upOpen = true;
@@ -241,10 +156,11 @@ class Conn {
 }
 
 /**
- * The window's coordination backend. Spawns one multi-tenant `crow-cli acp2
- * --http` daemon (cycling ports until one binds) and proxies every webview
- * ACP connection through itself, because ACP only sends session updates to
- * the owning connection — a backend off to the side would see nothing.
+ * The window's coordination backend and ACP client. Harness recipes come from
+ * settings.json; each harness spawns one multi-tenant child process speaking
+ * ACP over stdio (endpoint entries proxy a WebSocket instead). Every webview
+ * connection is proxied through here, because ACP only sends session updates
+ * to the owning connection — a backend off to the side would see nothing.
  *
  * Coordination rides extension methods, answered here in both directions:
  * `_crow/backend/status`, `_crow/backend/prompt` (a session/prompt wrapper
@@ -255,24 +171,24 @@ class Conn {
  * window: dispose() kills it.
  */
 export class Backend {
-  private child?: ChildProcess;
-  private daemonPort?: number;
-  private daemonWatcher?: PidWatcher;
-  private externalPid?: number;
-  private externalDead = false;
-  private upstreamUrl?: string;
+  /** One stdio child per harness, spawned lazily on first demand. */
+  private readonly procs = new Map<string, AgentProc>();
+  private readonly endpointWatchers = new Map<string, PidWatcher>();
+  private readonly endpointState = new Map<string, { pid?: number; dead: boolean }>();
   private wss?: WebSocketServer;
   private httpServer?: http.Server;
   private proxyPort?: number;
   private readonly proxyToken = randomUUID();
-  private controlConn?: Conn;
-  private controlStarting?: Promise<Conn>;
+  private readonly controls = new Map<string, Conn>();
+  private readonly controlStarting = new Map<string, Promise<Conn>>();
   private starting?: Promise<string>;
   private disposed = false;
   readonly clients = new Set<WebSocket>();
   readonly conns = new Set<Conn>();
   private readonly owners = new Map<string, Conn>();
   private readonly sessions = new Map<string, SessionInfo>();
+  /** Which harness a session belongs to, so resume/attach find its agent. */
+  private readonly sessionHarness = new Map<string, string>();
   /** Per-session assistant text for the current turn. A new messageId starts
    * a new message; `running` clears it; idle(end_turn) publishes it. */
   private readonly transcripts = new Map<string, { messageId?: string; text: string }>();
@@ -301,6 +217,29 @@ export class Backend {
     return this.proxyPort ? `http://127.0.0.1:${this.proxyPort}/mcp${this.gated ? `?tkn=${this.proxyToken}` : ""}` : undefined;
   }
 
+  /** The harness recipes, for the extension's injected settings blob. */
+  get harnesses(): HarnessEntry[] {
+    return this.opts.harnesses;
+  }
+
+  /** defaultHarness when it names a configured entry, else the first entry. */
+  get defaultHarnessId(): string | undefined {
+    const id = this.opts.defaultHarness;
+    if (id && this.opts.harnesses.some((h) => h.id === id)) return id;
+    return this.opts.harnesses[0]?.id;
+  }
+
+  /** Live settings reload: new recipes apply to the next connection; running
+   * children keep serving their sessions until the window closes. */
+  setHarnesses(harnesses: HarnessEntry[], defaultHarness?: string): void {
+    this.opts.harnesses = harnesses;
+    this.opts.defaultHarness = defaultHarness;
+  }
+
+  harnessOf(sessionId: string): string | undefined {
+    return this.sessionHarness.get(sessionId);
+  }
+
   start(): Promise<string> {
     this.starting ??= this.doStart().catch((err) => {
       this.starting = undefined;
@@ -311,37 +250,27 @@ export class Backend {
 
   status(): Record<string, unknown> {
     return {
-      daemon: this.opts.external
-        ? {
-            external: this.opts.external,
-            pid: this.externalPid,
-            port: Number(new URL(this.opts.external).port),
-            running: this.externalPid != null ? !this.externalDead : undefined,
-          }
-        : { pid: this.child?.pid, port: this.daemonPort, running: this.child != null && this.child.exitCode === null },
+      agents: this.opts.harnesses.map((h) => {
+        const proc = this.procs.get(h.id);
+        return {
+          id: h.id,
+          label: h.label,
+          command: h.endpoint ?? [h.command, ...h.args].join(" "),
+          pid: h.endpoint ? this.endpointState.get(h.id)?.pid : proc?.child.pid,
+          running: h.endpoint
+            ? (this.endpointState.get(h.id)?.pid != null ? !this.endpointState.get(h.id)!.dead : undefined)
+            : (proc?.running ?? false),
+        };
+      }),
+      defaultHarness: this.defaultHarnessId,
       proxy: { port: this.proxyPort, endpoint: this.endpoint, mcp: this.mcpEndpoint, headed: this.opts.clientBridge != null },
-      control: { connected: this.controlConn != null && !this.controlConn.closed },
-      sessions: [...this.sessions.values()],
+      control: { connected: [...this.controls.values()].some((c) => !c.closed) },
+      sessions: [...this.sessions.values()].map((s) => ({ ...s, harnessId: this.sessionHarness.get(s.sessionId) })),
       loop: this.loopStatus(),
     };
   }
 
   private async doStart(): Promise<string> {
-    if (this.opts.configError) throw new Error(this.opts.configError);
-    this.upstreamUrl = this.opts.external ?? (await this.spawnDaemon());
-    if (this.disposed) throw new Error("backend disposed during startup");
-    if (this.opts.external) {
-      const port = Number(new URL(this.opts.external).port);
-      this.externalPid = pidForPort(port);
-      if (this.externalPid != null) {
-        this.daemonWatcher = watchPid(this.externalPid, () => this.onExternalDeath(), {
-          onError: (err) => this.log(`pidfd watcher: ${err.message}`),
-        });
-        this.log(`watching external daemon pid ${this.externalPid} on port ${port}`);
-      } else {
-        this.log(`no readable listener for external endpoint ${this.opts.external}; death detection falls back to the socket`);
-      }
-    }
     const httpServer = http.createServer();
     const tokenOk = (url: string | undefined) =>
       new URL(url ?? "/", "http://proxy").searchParams.get("tkn") === this.proxyToken;
@@ -355,65 +284,78 @@ export class Backend {
       httpServer.once("error", reject);
       httpServer.listen(0, this.opts.listenHost ?? "127.0.0.1", resolve);
     });
+    if (this.disposed) {
+      httpServer.close();
+      throw new Error("backend disposed during startup");
+    }
     this.httpServer = httpServer;
     this.wss = wss;
     this.proxyPort = (httpServer.address() as net.AddressInfo).port;
-    wss.on("connection", (down) => {
+    wss.on("connection", (down, req) => {
       this.clients.add(down);
-      const conn = new Conn(this, down, new WebSocket(this.upstreamUrl!));
-      this.conns.add(conn);
+      const url = new URL(req.url ?? "/", "http://proxy");
+      const requested = url.searchParams.get("harness") ?? undefined;
+      void this.bind(down, requested).catch((err) => {
+        this.log(`bind failed: ${err.message}`);
+        down.close(1011, String(err.message).slice(0, 120));
+      });
     });
-    this.log(`proxy listening on ${this.endpoint} -> ${this.upstreamUrl}`);
+    this.log(`proxy listening on ${this.endpoint} (harnesses: ${this.opts.harnesses.map((h) => h.id).join(", ") || "none"})`);
     return this.endpoint!;
   }
 
-  private async spawnDaemon(): Promise<string> {
-    const cmd = this.opts.cliCommand[0];
-    const last = this.opts.firstPort + PORT_ATTEMPTS - 1;
-    let freePorts = 0;
-    for (let port = this.opts.firstPort; port <= last; port++) {
-      if (this.disposed) throw new Error("backend disposed during startup");
-      if (!(await portFree(port))) {
-        this.log(`port ${port} busy, trying next`);
-        continue;
-      }
-      freePorts++;
-      const argv = daemonArgv(this.opts.cliCommand, port, this.opts.extraArgs);
-      // The extension host's cwd can be a since-deleted directory; crow-cli evaluates
-      // os.getcwd() at import and would crash with FileNotFoundError. Spawn in a
-      // directory that always exists (session cwds are passed separately over ACP).
-      const child = spawn(argv[0], argv.slice(1), { stdio: ["ignore", "pipe", "pipe"], cwd: os.homedir() });
-      let spawnError: Error | undefined;
-      child.once("error", (err) => { spawnError = err; });
-      child.stdout!.on("data", (d) => this.log(`[daemon] ${d.toString().trimEnd()}`));
-      child.stderr!.on("data", (d) => this.log(`[daemon] ${d.toString().trimEnd()}`));
-      const ready = await waitReady(port, child);
-      if (spawnError) throw new Error(`cannot spawn ${cmd}: ${spawnError.message}`);
-      if (!ready || this.disposed) {
-        child.kill("SIGKILL");
-        if (this.disposed) throw new Error("backend disposed during startup");
-        this.log(`daemon on port ${port} never became ready, trying next`);
-        continue;
-      }
-      this.child = child;
-      this.daemonPort = port;
-      child.once("exit", (code, signal) => {
-        this.log(`daemon exited (code=${code} signal=${signal})`);
-        this.child = undefined;
-        for (const ws of this.clients) ws.close(1011, "crow daemon exited");
-      });
-      this.log(`daemon pid ${child.pid} on port ${port}`);
-      return `ws://127.0.0.1:${port}/acp`;
+  /** Bind a downstream socket (or a headless control conn) to a harness:
+   * a stdio link on the shared child, or a WebSocket for endpoint entries. */
+  private async bind(down: WebSocket | null, harnessId?: string): Promise<Conn> {
+    const id = harnessId && this.opts.harnesses.some((h) => h.id === harnessId) ? harnessId : this.defaultHarnessId;
+    const harness = this.opts.harnesses.find((h) => h.id === id);
+    if (!harness) throw new Error("no harnesses configured — add one in Crow settings (settings.json)");
+    let up: Upstream;
+    if (harness.endpoint) {
+      up = new WebSocket(harness.endpoint);
+      this.watchEndpoint(harness);
+    } else {
+      up = this.procFor(harness).attach();
     }
-    throw new Error(freePorts === 0
-      ? `no free port for the crow daemon in ${this.opts.firstPort}..${last}`
-      : `crow daemon failed to start on any of ${freePorts} free port(s) in ${this.opts.firstPort}..${last} — see the daemon errors above`);
+    const conn = new Conn(this, down, up, harness.id);
+    this.conns.add(conn);
+    return conn;
   }
 
-  private onExternalDeath(): void {
-    this.externalDead = true;
-    this.log(`external daemon pid ${this.externalPid} exited`);
-    for (const ws of this.clients) ws.close(1011, "crow daemon exited");
+  private procFor(harness: HarnessEntry): AgentProc {
+    let proc = this.procs.get(harness.id);
+    if (proc?.running) return proc;
+    if (proc) {
+      proc.dispose();
+      this.procs.delete(harness.id);
+    }
+    proc = new AgentProc(harness, (line) => this.log(line), (sessionId) => {
+      const up = this.owners.get(sessionId)?.up;
+      return up instanceof StdioLink && up.proc === proc ? up : undefined;
+    });
+    this.procs.set(harness.id, proc);
+    return proc;
+  }
+
+  /** pidfd death detection for an endpoint harness, once per harness. */
+  private watchEndpoint(harness: HarnessEntry): void {
+    if (this.endpointWatchers.has(harness.id)) return;
+    const port = Number(new URL(harness.endpoint!).port);
+    const pid = pidForPort(port);
+    if (pid == null) {
+      this.log(`no readable listener for ${harness.endpoint}; death detection falls back to the socket`);
+      this.endpointState.set(harness.id, { dead: false });
+      return;
+    }
+    this.endpointState.set(harness.id, { pid, dead: false });
+    const watcher = watchPid(pid, () => {
+      this.endpointState.get(harness.id)!.dead = true;
+      this.log(`endpoint harness ${harness.id} (pid ${pid}) exited`);
+      for (const conn of this.conns)
+        if (conn.harnessId === harness.id) conn.down?.close(1011, "crow daemon exited");
+    }, { onError: (err) => this.log(`pidfd watcher: ${err.message}`) });
+    this.endpointWatchers.set(harness.id, watcher);
+    this.log(`watching endpoint harness ${harness.id} pid ${pid} on port ${port}`);
   }
 
   // -- frame paths ---------------------------------------------------------
@@ -459,7 +401,10 @@ export class Backend {
 
   /** @internal */ onConnClosed(conn: Conn): void {
     this.conns.delete(conn);
-    if (conn === this.controlConn) this.controlConn = undefined;
+    if (this.controls.get(conn.harnessId) === conn) {
+      this.controls.delete(conn.harnessId);
+      this.controlStarting.delete(conn.harnessId);
+    }
     for (const sessionId of conn.owned) {
       if (this.owners.get(sessionId) === conn) this.owners.delete(sessionId);
       this.rejectTurns(sessionId, "owning connection closed");
@@ -549,7 +494,8 @@ export class Backend {
   async cancel(params: { sessionId?: string }): Promise<Record<string, never>> {
     const sessionId = params?.sessionId;
     if (typeof sessionId !== "string") throw new MethodError(-32602, "cancel requires sessionId");
-    const conn = this.owners.get(sessionId) ?? (this.controlConn && !this.controlConn.closed ? this.controlConn : undefined);
+    const control = this.controls.get(this.sessionHarness.get(sessionId) ?? this.defaultHarnessId ?? "");
+    const conn = this.owners.get(sessionId) ?? (control && !control.closed ? control : undefined);
     if (!conn || conn.closed) throw new MethodError(-32602, `session ${sessionId} has no live connection`);
     conn.notify("session/cancel", { sessionId });
     return {};
@@ -558,7 +504,7 @@ export class Backend {
   private async routeSession(sessionId: string, cwd?: string): Promise<Conn> {
     let conn = this.owners.get(sessionId);
     if (!conn || conn.closed) {
-      conn = await this.control();
+      conn = await this.control(this.sessionHarness.get(sessionId));
       const dir = cwd ?? this.sessions.get(sessionId)?.cwd;
       if (!dir) throw new MethodError(-32602, `no cwd known for session ${sessionId}; pass cwd`);
       await conn.request("session/resume", { sessionId, cwd: dir });
@@ -667,20 +613,28 @@ export class Backend {
     void this.deliverPrompt(sessionId, [{ type: "text", text }]).catch((err) => this.log(`delegation delivery failed: ${err.message}`));
   }
 
-  private async control(): Promise<Conn> {
-    if (this.controlConn && !this.controlConn.closed) return this.controlConn;
-    this.controlStarting ??= (async () => {
-      const conn = new Conn(this, null, new WebSocket(this.upstreamUrl!));
-      this.conns.add(conn);
-      this.controlConn = conn;
-      await conn.opened();
-      await conn.request("initialize", { protocolVersion: 2, info: { name: "crow-backend", version: "0.1.0" } });
-      return conn;
-    })().catch((err) => {
-      this.controlStarting = undefined;
-      throw err;
-    });
-    return this.controlStarting;
+  /** A headless control connection on the given harness (default harness
+   * when absent), for resuming orphaned sessions and delivering results. */
+  private async control(harnessId?: string): Promise<Conn> {
+    const id = harnessId ?? this.defaultHarnessId;
+    if (!id) throw new MethodError(-32602, "no harnesses configured");
+    const existing = this.controls.get(id);
+    if (existing && !existing.closed) return existing;
+    let starting = this.controlStarting.get(id);
+    if (!starting) {
+      starting = (async () => {
+        const conn = await this.bind(null, id);
+        this.controls.set(id, conn);
+        await conn.opened();
+        await conn.request("initialize", { protocolVersion: 2, info: { name: "crow-backend", version: "0.1.0" } });
+        return conn;
+      })().catch((err) => {
+        this.controlStarting.delete(id);
+        throw err;
+      });
+      this.controlStarting.set(id, starting);
+    }
+    return starting;
   }
 
   private waitForTurnEnd(sessionId: string): { promise: Promise<{ stopReason: string }>; cancel: () => void } {
@@ -733,6 +687,7 @@ export class Backend {
         if (typeof sessionId === "string") {
           this.owners.set(sessionId, conn);
           conn.owned.add(sessionId);
+          this.sessionHarness.set(sessionId, conn.harnessId);
           this.setState(sessionId, "idle", undefined, typeof cwd === "string" ? cwd : undefined);
         }
         return;
@@ -743,6 +698,7 @@ export class Backend {
         if (!msg.error && typeof sessionId === "string") {
           this.owners.set(sessionId, conn);
           conn.owned.add(sessionId);
+          this.sessionHarness.set(sessionId, conn.harnessId);
         }
         return;
       }
@@ -753,6 +709,7 @@ export class Backend {
           if (this.owners.get(sessionId) === conn) this.owners.delete(sessionId);
           conn.owned.delete(sessionId);
           this.sessions.delete(sessionId);
+          this.sessionHarness.delete(sessionId);
           this.transcripts.delete(sessionId);
         }
         return;
@@ -839,52 +796,15 @@ export class Backend {
     this.clients.clear();
     this.wss?.close();
     this.httpServer?.close();
-    this.daemonWatcher?.stop();
+    for (const watcher of this.endpointWatchers.values()) watcher.stop();
+    this.endpointWatchers.clear();
     for (const sessionId of [...this.turnWaiters.keys()]) this.rejectTurns(sessionId, "backend disposed");
     this.idle.dispose();
-    const child = this.child;
-    if (child && child.exitCode === null) {
-      child.kill("SIGTERM");
-      const force = setTimeout(() => { if (child.exitCode === null) child.kill("SIGKILL"); }, 3000);
-      force.unref();
-    }
+    for (const proc of this.procs.values()) proc.dispose();
+    this.procs.clear();
   }
 }
 
 const REPRIMAND = "[System reminder] you have to prompt worker with the prompt_worker tool to continue the loop.";
 
-const PORT_ATTEMPTS = 64;
-const READY_TIMEOUT_MS = 120_000;
 
-function portFree(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const probe = net.createServer();
-    probe.once("error", () => resolve(false));
-    probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
-  });
-}
-
-/** True once the daemon accepts TCP; false if it exits or errors first. */
-function waitReady(port: number, child: ChildProcess): Promise<boolean> {
-  return new Promise((resolve) => {
-    const deadline = Date.now() + READY_TIMEOUT_MS;
-    let done = false;
-    const finish = (ok: boolean) => {
-      if (done) return;
-      done = true;
-      clearInterval(timer);
-      child.removeListener("exit", finishFalse);
-      child.removeListener("error", finishFalse);
-      resolve(ok);
-    };
-    const finishFalse = () => finish(false);
-    child.once("exit", finishFalse);
-    child.once("error", finishFalse);
-    const timer = setInterval(() => {
-      if (Date.now() > deadline) return finish(false);
-      const sock = net.connect(port, "127.0.0.1");
-      sock.once("connect", () => { sock.destroy(); finish(true); });
-      sock.once("error", () => sock.destroy());
-    }, 150);
-  });
-}

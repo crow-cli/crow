@@ -5,7 +5,11 @@ import { FakeAgent } from "../fake-agent.js";
 import { TestClient, makeBackend, waitFor, sleep } from "../helpers.js";
 import type { Backend } from "../../src/backend.js";
 
-const FAKE_AGENT_PATH = path.join(import.meta.dir, "..", "fake-agent.ts");
+const FAKE_STDIO_PATH = path.join(import.meta.dir, "..", "fake-agent-stdio.ts");
+
+function stdioHarness(id = "fake", args: string[] = []) {
+  return { id, label: id, command: "bun", args: [FAKE_STDIO_PATH, ...args], env: {} };
+}
 
 let cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -64,16 +68,16 @@ describe("proxy forwarding", () => {
     expect(agent.framesOf("session/cancel").map((r) => r.frame.params.sessionId)).toEqual(["s1", "s2", "s3"]);
   });
 
-  test("daemon death closes the webview connection", async () => {
-    const base = 28000 + Math.floor(Math.random() * 2000);
-    const { backend, start } = makeBackend({ cliCommand: ["bun", FAKE_AGENT_PATH], firstPort: base });
+  test("harness death closes the webview connection", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness()] });
     cleanups.push(() => backend.dispose());
     const endpoint = await start();
     const client = await connect(endpoint);
-    const pid = (backend.status().daemon as any).pid as number;
+    await client.request("initialize", { protocolVersion: 2, info: { name: "t", version: "0" } });
+    const pid = (backend.status().agents as any[])[0].pid as number;
     expect(pid).toBeGreaterThan(0);
     process.kill(pid, "SIGKILL");
-    await waitFor(() => client.isClosed, "client close after daemon death");
+    await waitFor(() => client.isClosed, "client close after harness death");
   });
 });
 
@@ -133,7 +137,7 @@ describe("backend extension methods", () => {
     const client = await connect(endpoint);
     const status = await client.request("_crow/backend/status");
     expect(status.proxy.endpoint).toBe(endpoint);
-    expect(status.daemon.external).toBe(agent.url);
+    expect((status.agents as any[])[0]).toMatchObject({ id: "external", command: agent.url });
     expect(agent.framesOf("_crow/backend/status").length).toBe(0);
   });
 
@@ -258,25 +262,77 @@ describe("cancel wrapper", () => {
   });
 });
 
-describe("daemon lifecycle", () => {
-  test("port cycling skips a busy port", async () => {
-    const base = 28000 + Math.floor(Math.random() * 2000);
-    const blocker = net.createServer();
-    await new Promise<void>((resolve) => blocker.listen(base, "127.0.0.1", resolve));
-    cleanups.push(() => new Promise<void>((resolve) => blocker.close(() => resolve())));
-    const { backend, start } = makeBackend({ cliCommand: ["bun", FAKE_AGENT_PATH], firstPort: base });
+describe("harness lifecycle (stdio)", () => {
+  test("child spawns lazily on first connection and serves initialize", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness()] });
     cleanups.push(() => backend.dispose());
-    await start();
-    const daemon = backend.status().daemon as any;
-    expect(daemon.port).toBe(base + 1);
-    expect(daemon.running).toBe(true);
+    const endpoint = await start();
+    expect((backend.status().agents as any[])[0].running).toBe(false); // nothing spawned yet
+    const client = await connect(endpoint);
+    const res = await client.request("initialize", { protocolVersion: 2, info: { name: "t", version: "0" } });
+    expect(res.protocolVersion).toBe(2);
+    const agent = (backend.status().agents as any[])[0];
+    expect(agent.running).toBe(true);
+    expect(agent.pid).toBeGreaterThan(0);
   });
 
-  test("dispose kills the spawned daemon", async () => {
-    const base = 28000 + Math.floor(Math.random() * 2000);
-    const { backend, start } = makeBackend({ cliCommand: ["bun", FAKE_AGENT_PATH], firstPort: base });
-    await start();
-    const pid = (backend.status().daemon as any).pid as number;
+  test("two panes share one child; colliding numeric ids stay independent", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness()] });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const a = await connect(endpoint);
+    const b = await connect(endpoint);
+    // Both TestClients start their id counters at 1: the multiplexer must keep
+    // the two id spaces apart on the one stdin pipe.
+    const [ra, rb] = await Promise.all([
+      a.request("initialize", { protocolVersion: 2, info: { name: "a", version: "0" } }),
+      b.request("initialize", { protocolVersion: 2, info: { name: "b", version: "0" } }),
+    ]);
+    expect(ra.agentInfo.name).toBe("fake-stdio");
+    expect(rb.agentInfo.name).toBe("fake-stdio");
+    const sa = await newSession(a, "/tmp/a");
+    const sb = await newSession(b, "/tmp/b");
+    expect(sa).not.toBe(sb);
+    const agents = backend.status().agents as any[];
+    expect(agents.length).toBe(1);
+    expect(agents[0].running).toBe(true);
+  });
+
+  test("session updates route only to the owning pane", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness()] });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const a = await connect(endpoint);
+    const b = await connect(endpoint);
+    const sa = await newSession(a, "/tmp/a");
+    await newSession(b, "/tmp/b");
+    a.notify("_test/finish", { sessionId: sa, text: "for-a" });
+    await waitFor(() => a.frames.some((f) => f.method === "session/update" && f.params.sessionId === sa && f.params.update.sessionUpdate === "agent_message_chunk"), "chunk at owner");
+    expect(b.frames.some((f) => f.method === "session/update" && f.params.sessionId === sa)).toBe(false);
+  });
+
+  test("agent-originated requests reach the owner and the answer returns", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness()] });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const a = await connect(endpoint);
+    const b = await connect(endpoint);
+    const sa = await newSession(a, "/tmp/a");
+    await newSession(b, "/tmp/b");
+    a.notify("_test/agentRequest", { sessionId: sa });
+    await waitFor(() => a.frames.some((f) => f.method === "session/request_permission"), "permission at owner");
+    const req = a.frames.find((f) => f.method === "session/request_permission");
+    expect(b.frames.some((f) => f.method === "session/request_permission")).toBe(false);
+    a.ws.send(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { outcome: "approved" } }));
+    await waitFor(() => a.frames.some((f) => f.method === "_test/agentResponse" && f.params.result?.outcome === "approved"), "answer back at agent");
+  });
+
+  test("dispose kills the spawned child", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness()] });
+    const endpoint = await start();
+    const client = await connect(endpoint);
+    await client.request("initialize", { protocolVersion: 2, info: { name: "t", version: "0" } });
+    const pid = (backend.status().agents as any[])[0].pid as number;
     backend.dispose();
     await waitFor(() => {
       try {
@@ -285,12 +341,69 @@ describe("daemon lifecycle", () => {
       } catch {
         return true;
       }
-    }, "daemon process exit");
+    }, "child process exit");
   });
 
-  test("spawn failure surfaces a clear error", async () => {
-    const { backend, start } = makeBackend({ cliCommand: ["/nonexistent/crow-cli"], firstPort: 29500 });
+  test("spawn failure closes the webview with the reason in the log", async () => {
+    const { backend, logs, start } = makeBackend({
+      harnesses: [{ id: "broken", label: "broken", command: "/nonexistent/crow-cli", args: [], env: {} }],
+    });
     cleanups.push(() => backend.dispose());
-    await expect(start()).rejects.toThrow("cannot spawn /nonexistent/crow-cli");
+    const endpoint = await start();
+    const client = new TestClient(endpoint);
+    cleanups.push(() => client.close());
+    await waitFor(() => client.isClosed, "client close after spawn failure");
+    await waitFor(() => logs.some((l) => l.includes("/nonexistent/crow-cli")), "spawn error logged");
+  });
+
+  test("a dead harness respawns on the next connection", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness()] });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const first = await connect(endpoint);
+    await first.request("initialize", { protocolVersion: 2, info: { name: "t", version: "0" } });
+    const pid1 = (backend.status().agents as any[])[0].pid as number;
+    process.kill(pid1, "SIGKILL");
+    await waitFor(() => first.isClosed, "first client closed");
+    const second = await connect(endpoint);
+    const res = await second.request("initialize", { protocolVersion: 2, info: { name: "t", version: "0" } });
+    expect(res.protocolVersion).toBe(2);
+    const pid2 = (backend.status().agents as any[])[0].pid as number;
+    expect(pid2).not.toBe(pid1);
+  });
+
+  test("two harnesses are isolated: one dies, the other keeps serving", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness("one"), stdioHarness("two")] });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const a = new TestClient(`${endpoint}?harness=one`);
+    await a.opened();
+    cleanups.push(() => a.close());
+    const b = new TestClient(`${endpoint}?harness=two`);
+    await b.opened();
+    cleanups.push(() => b.close());
+    await a.request("initialize", { protocolVersion: 2, info: { name: "t", version: "0" } });
+    await b.request("initialize", { protocolVersion: 2, info: { name: "t", version: "0" } });
+    const agents = backend.status().agents as any[];
+    const pidOne = agents.find((x) => x.id === "one").pid as number;
+    process.kill(pidOne, "SIGKILL");
+    await waitFor(() => a.isClosed, "pane on dead harness closed");
+    expect(b.isClosed).toBe(false);
+    const res = await b.request("session/new", { cwd: "/tmp/two", mcpServers: [] });
+    expect(typeof res.sessionId).toBe("string");
+  });
+
+  test("unknown harness id falls back to the default", async () => {
+    const { backend, start } = makeBackend({ harnesses: [stdioHarness("one"), stdioHarness("two")], defaultHarness: "two" });
+    cleanups.push(() => backend.dispose());
+    const endpoint = await start();
+    const client = new TestClient(`${endpoint}?harness=ghost`);
+    await client.opened();
+    cleanups.push(() => client.close());
+    await client.request("initialize", { protocolVersion: 2, info: { name: "t", version: "0" } });
+    const agents = backend.status().agents as any[];
+    expect(agents.find((x) => x.id === "two").running).toBe(true);
+    expect(agents.find((x) => x.id === "one").running).toBe(false);
   });
 });
+

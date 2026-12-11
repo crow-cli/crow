@@ -155,64 +155,15 @@
       ]
     },
     "configuration": {
-      "title": "Crow ACP",
-      "properties": {
-        "crowAcp.server": {
-          "type": "object",
-          "default": {},
-          "markdownDescription": "Paste-able server entry, like an MCP server config. When non-empty it overrides the individual `crowAcp.*` settings field by field; they remain the fallback. Applies on window reload.\n\nSpawn a daemon, exactly like an MCP server entry: `command` is the executable, `args` is the rest of the command line. Minimal: `{\"command\": \"crow-cli\", \"args\": [\"acp2\"]}`. `acp2` may be omitted from `args` (it is inserted automatically); the extension always appends `--http --host 127.0.0.1 --port <port>` itself, so do not put those in `args`. Source checkout: `{\"command\": \"uv\", \"args\": [\"--project\", \"/path/to/crow-cli\", \"run\", \"crow-cli\", \"acp2\"]}`. Optional extras: `model` (passed as `--model`), `extraArgs` (array of strings appended last, e.g. `[\"--debug\"]`), `port`, `cwd`, `mcpServers`.\n\nProxy an existing daemon: `{\"endpoint\": \"ws://127.0.0.1:2771/acp\"}`."
-        },
-        "crowAcp.backend": {
-          "type": "string",
-          "enum": ["spawn", "external"],
-          "default": "spawn",
-          "description": "spawn: the extension starts a crow-cli acp2 daemon for this window and stops it when the window closes. external: proxy crowAcp.endpoint instead. Applies on window reload."
-        },
-        "crowAcp.cliCommand": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": ["crow-cli"],
-          "description": "command + args that run crow-cli for the spawned daemon (MCP-style; prefer crowAcp.server). acp2 is inserted if absent, e.g. [\"uv\", \"--project\", \"/path/to/crow-cli\", \"run\", \"crow-cli\"] for a source checkout. Applies on window reload."
-        },
-        "crowAcp.model": {
-          "type": "string",
-          "default": "",
-          "description": "Model for the spawned daemon (passed as --model). Empty uses crow-cli's configured default. Applies on window reload."
-        },
-        "crowAcp.port": {
-          "type": "number",
-          "default": 2771,
-          "description": "First port tried when spawning the daemon; cycles upward until one is free. Applies on window reload."
-        },
-        "crowAcp.endpoint": {
-          "type": "string",
-          "default": "ws://127.0.0.1:2771/acp",
-          "description": "ACP WebSocket endpoint of an existing daemon, used when crowAcp.backend is external. The chat webview connects through the extension's local proxy either way."
-        },
-        "crowAcp.cwd": {
-          "type": "string",
-          "default": "",
-          "description": "Agent working directory. Empty uses the active workspace folder (a Linux path when the extension runs in WSL)."
-        },
-        "crowAcp.protocol": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "1",
-            "2"
-          ],
-          "default": "2",
-          "description": "ACP protocol version. Auto uses the existing Crow client endpoint detection."
-        },
-        "crowAcp.mcpConfig": {
-          "type": "string",
-          "default": "mcpServers:\n  crow-mcp:\n    transport: stdio\n    command: crow-cli\n    args: [mcp2]\n",
-          "description": "MCP server configuration (YAML or JSON) supplied to the agent. Stdio commands run on the agent machine."
-        }
-      }
+  "title": "Crow ACP",
+  "properties": {
+    "crowAcp.cwd": {
+      "type": "string",
+      "default": "",
+      "description": "Agent working directory. Empty uses the active workspace folder. Everything else \u2014 harnesses, the default harness, MCP servers \u2014 lives in ~/.agents/crow/settings.json, shared with the crow TUI and watched live."
     }
+  }
+}
   },
   "scripts": {
     "build": "bun build src/extension.ts --target=node --format=cjs --external=vscode --outfile=dist/extension.cjs && bun ../chat/node_modules/vite/bin/vite.js build --config vite.config.ts",

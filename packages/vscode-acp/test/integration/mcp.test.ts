@@ -21,9 +21,12 @@ async function ensureStarted(): Promise<void> {
   starting ??= (async () => {
     backend = new Backend({
       log: (l) => logs.push(l),
-      cliCommand: [UV, "--project", CLI_SRC, "run", "crow-cli"],
-      firstPort: 32000 + Math.floor(Math.random() * 2000),
-      extraArgs: ["--model", MODEL, "--no-default-tool"],
+      harnesses: [{
+        id: "crow-cli-v2", label: "crow-cli (ACP v2)",
+        command: UV,
+        args: ["--project", CLI_SRC, "run", "crow-cli", "acp2", "--model", MODEL, "--no-default-tool"],
+        env: {}, protocol: 2,
+      }],
     });
     const endpoint = await backend.start();
     const server = http.createServer();

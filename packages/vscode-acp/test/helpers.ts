@@ -71,13 +71,15 @@ export class TestClient {
   }
 }
 
-export function makeBackend(opts: Partial<BackendOptions> & { external: string }): { backend: Backend; logs: string[]; start: () => Promise<string> } {
+export function makeBackend(opts: Partial<BackendOptions> & { external?: string }): { backend: Backend; logs: string[]; start: () => Promise<string> } {
   const logs: string[] = [];
+  const { external, ...rest } = opts;
   const backend = new Backend({
     log: (l) => logs.push(l),
-    cliCommand: ["true"],
-    firstPort: 29000,
-    ...opts,
+    harnesses: external
+      ? [{ id: "external", label: "external", command: "", args: [], env: {}, endpoint: external }]
+      : [],
+    ...rest,
   });
   return { backend, logs, start: () => backend.start() };
 }

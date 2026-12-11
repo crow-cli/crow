@@ -25,7 +25,7 @@ function mcpServers(tools: "none" | "exec" = "none") {
     type: "stdio",
     name: "crow-mcp",
     command: UV,
-    args: ["--project", CLI_SRC, "run", "crow-cli", "mcp2"],
+    args: ["--project", CLI_SRC, "run", "crow-cli", "mcp"],
     env: [],
   }];
 }
@@ -42,9 +42,12 @@ async function ensureStarted(): Promise<void> {
   starting ??= (async () => {
     backend = new Backend({
       log: (l) => logs.push(l),
-      cliCommand: [UV, "--project", CLI_SRC, "run", "crow-cli"],
-      firstPort: 28000 + Math.floor(Math.random() * 2000),
-      extraArgs: ["--model", MODEL, "--no-default-tool"],
+      harnesses: [{
+        id: "crow-cli-v2", label: "crow-cli (ACP v2)",
+        command: UV,
+        args: ["--project", CLI_SRC, "run", "crow-cli", "acp2", "--model", MODEL, "--no-default-tool"],
+        env: {}, protocol: 2,
+      }],
     });
     endpoint = await backend.start();
   })();
@@ -77,9 +80,9 @@ afterAll(async () => {
 describe("real daemon from source", () => {
   test("spawns, handshakes, creates and lists a session", async () => {
     const client = await connect();
-    const daemon = backend!.status().daemon as any;
-    expect(daemon.running).toBe(true);
-    expect(daemon.pid).toBeGreaterThan(0);
+    const agent = (backend!.status().agents as any[])[0];
+    expect(agent.running).toBe(true);
+    expect(agent.pid).toBeGreaterThan(0);
     const { sessionId, cwd } = await newSession(client);
     expect(typeof sessionId).toBe("string");
     const list = await client.request("session/list", { cwd });
@@ -158,12 +161,16 @@ describe("real daemon from source", () => {
     expect(second).toMatchObject({ stopReason: "end_turn" });
     expect((backend!.status().control as any).connected).toBe(true);
 
-    // a fresh webview resumes the session and gets the whole transcript back
+    // A fresh webview resumes the session and gets the whole transcript back.
+    // Over stdio the agent is ONE instance: the session is already live and its
+    // driver parked, so resume replays without re-emitting a park idle (the
+    // HTTP daemon bound a fresh agent per connection, which did). The resume
+    // response is the completion signal — the same one the chat runtime uses.
     const fresh = await connect();
     await fresh.request("session/resume", { sessionId, cwd, replayFrom: { type: "start" } });
     await waitFor(
-      () => fresh.frames.some((f) => f.method === "session/update" && f.params.update.sessionUpdate === "state_update" && f.params.update.state === "idle"),
-      "replay to finish with park idle",
+      () => fresh.frames.some((f) => f.method === "session/update" && f.params.update.sessionUpdate === "user_message"),
+      "replay to deliver the transcript",
       30000,
     );
     const replayed = fresh.frames.filter((f) => f.method === "session/update" && f.params.sessionId === sessionId);
@@ -197,9 +204,7 @@ describe("real daemon from source", () => {
       }
       const ext = new Backend({
         log: (l) => logs.push(l),
-        cliCommand: [UV],
-        firstPort: port,
-        external: `ws://127.0.0.1:${port}/acp`,
+        harnesses: [{ id: "external", label: "external", command: "", args: [], env: {}, protocol: 2, endpoint: `ws://127.0.0.1:${port}/acp` }],
       });
       const endpoint = await ext.start();
       const client = new TestClient(endpoint);
@@ -208,10 +213,10 @@ describe("real daemon from source", () => {
       await newSession(client);
       const st = ext.status() as any;
       // the listener is uv's python child, not uv itself
-      expect(st.daemon.pid).toBeGreaterThan(0);
-      expect(st.daemon.running).toBe(true);
-      process.kill(st.daemon.pid, "SIGKILL");
-      await waitFor(() => (ext.status() as any).daemon.running === false, "external daemon death", 5000);
+      expect(st.agents[0].pid).toBeGreaterThan(0);
+      expect(st.agents[0].running).toBe(true);
+      process.kill(st.agents[0].pid, "SIGKILL");
+      await waitFor(() => (ext.status() as any).agents[0].running === false, "external daemon death", 5000);
       await waitFor(() => client.isClosed, "external client closed on death", 5000);
       ext.dispose();
     } finally {

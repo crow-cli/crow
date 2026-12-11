@@ -35,10 +35,10 @@ describe("external daemon mode", () => {
     const res = await client.request("session/new", { cwd: "/tmp" });
     expect(typeof res.sessionId).toBe("string");
     const st = backend.status() as any;
-    expect(st.daemon.pid).toBe(child.pid);
-    expect(st.daemon.running).toBe(true);
+    expect(st.agents[0].pid).toBe(child.pid);
+    expect(st.agents[0].running).toBe(true);
     child.kill("SIGKILL");
-    await waitFor(() => (backend.status() as any).daemon.running === false, "external death", 3000);
+    await waitFor(() => (backend.status() as any).agents[0].running === false, "external death", 3000);
     await waitFor(() => client.isClosed, "client closed on daemon death", 3000);
     backend.dispose();
   });

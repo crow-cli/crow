@@ -1,5 +1,16 @@
 import { describe, test, expect, mock, afterEach } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// The extension reads harnesses from settings.json under CROW_HOME; point it
+// at a fixture home with one endpoint harness (nothing is dialed at startup).
+const crowHome = mkdtempSync(join(tmpdir(), "crow-pane-home-"));
+writeFileSync(join(crowHome, "settings.json"), JSON.stringify({
+  harnesses: [{ id: "external", label: "external", endpoint: "ws://127.0.0.1:9/acp" }],
+  defaultHarness: "external",
+}));
+process.env.CROW_HOME = crowHome;
 
 /**
  * Editor-pane chats are TABS: several may be open at once, each its own
@@ -54,8 +65,6 @@ function makePanel(viewType: string, title: string) {
 const panels: ReturnType<typeof makePanel>[] = [];
 const commands = new Map<string, (...args: any[]) => any>();
 const config: Record<string, unknown> = {
-  backend: "external",
-  endpoint: "ws://127.0.0.1:9/acp",
   cwd: "/tmp/crow-pane-test",
 };
 
