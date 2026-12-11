@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { acpExtras, useAcpAgentCapabilities, useAcpSessionId } from "@assistant-ui/acp";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { ChatSession, ChatThread } from "@/components/chat-session";
+import { HarnessPicker, type HarnessInfo, type NewHarness } from "@/components/harness-picker";
 import { ModelSelector } from "@/components/model-selector";
 import { ContextGauge } from "@/components/context-meter";
 import { collapseAll } from "@/lib/collapse-all";
@@ -16,10 +17,11 @@ const settings = JSON.parse(document.getElementById("crow-acp-settings")!.textCo
   host: "editor" | "sidebar";
   endpoint: string;
   cwd: string;
-  protocol: "auto" | "1" | "2";
+  harnesses: HarnessInfo[];
+  defaultHarness?: string;
   mcpConfig: string;
   mcpEndpoint?: string;
-  attach?: { requestId: string; sessionId?: string };
+  attach?: { requestId: string; sessionId?: string; harnessId?: string };
 };
 // serve-web: the backend proxy runs on the server, not the browser's machine.
 // On http(s) pages (self-hosted web) dial it via the host that served the page;
@@ -184,20 +186,73 @@ function App() {
     observer.observe(document.body, { attributes: true, attributeFilter: ["class"] });
     return () => observer.disconnect();
   }, []);
+  // Harness-first: a fresh editor pane picks its harness before any ACP
+  // connection exists. The sidebar keeps its zero-click UX (default harness,
+  // restore latest session); a delegation attach carries its session's harness.
+  const [harnesses, setHarnesses] = useState<HarnessInfo[]>(settings.harnesses);
+  const [defaultHarness, setDefaultHarness] = useState<string | undefined>(settings.defaultHarness);
+  const [harnessId, setHarnessId] = useState<string | undefined>(() =>
+    settings.attach
+      ? settings.attach.harnessId ?? settings.defaultHarness ?? settings.harnesses[0]?.id
+      : settings.host === "sidebar"
+        ? settings.defaultHarness ?? settings.harnesses[0]?.id
+        : undefined,
+  );
+  const [addError, setAddError] = useState<string | null>(null);
+  useEffect(() => {
+    const onMessage = (event: MessageEvent<{ type?: string; harnesses?: HarnessInfo[]; defaultHarness?: string; id?: string; error?: string }>) => {
+      switch (event.data?.type) {
+        case "harnesses":
+          if (Array.isArray(event.data.harnesses)) setHarnesses(event.data.harnesses);
+          setDefaultHarness(event.data.defaultHarness);
+          break;
+        case "harness-added":
+          // The extension acks only after settings.json is written and the
+          // backend knows the recipe — binding now can never race a fallback.
+          if (event.data.id) { setAddError(null); setHarnessId(event.data.id); }
+          break;
+        case "harness-add-failed":
+          setAddError(event.data.error ?? "Adding the harness failed.");
+          break;
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
   if (mcp.error) return <p role="alert">Invalid MCP configuration: {mcp.error}</p>;
+  const harness = harnessId ? harnesses.find((h) => h.id === harnessId) : undefined;
   return (
     <div className={`${dark ? "dark" : ""} h-full`}>
-      <ChatSession url={endpoint} cwd={settings.cwd} mcpServers={mcpServers} protocol={settings.protocol === "auto" ? "auto" : Number(settings.protocol) as 1 | 2}>
-        {(error) => (
-          <>
-            <main aria-label="Crow ACP Chat" data-host={settings.host} className="crow-chat-layout flex h-full min-h-0 min-w-0 flex-col">
-              {error && <p role="alert" className="text-destructive border-b px-3 py-1.5 text-xs">{error}</p>}
-              <div className="min-h-0 flex-1"><ChatThread composerStatus={ComposerStatus} /></div>
-            </main>
-            <VscodeBridge />
-          </>
-        )}
-      </ChatSession>
+      {harness ? (
+        <ChatSession
+          key={harness.id}
+          url={`${endpoint}${endpoint.includes("?") ? "&" : "?"}harness=${encodeURIComponent(harness.id)}`}
+          cwd={settings.cwd}
+          mcpServers={mcpServers}
+          protocol={harness.protocol}
+          restoreOnConnect={settings.host === "sidebar" || !!settings.attach}
+        >
+          {(error) => (
+            <>
+              <main aria-label="Crow ACP Chat" data-host={settings.host} className="crow-chat-layout flex h-full min-h-0 min-w-0 flex-col">
+                {error && <p role="alert" className="text-destructive border-b px-3 py-1.5 text-xs">{error}</p>}
+                <div className="min-h-0 flex-1"><ChatThread composerStatus={ComposerStatus} /></div>
+              </main>
+              <VscodeBridge />
+            </>
+          )}
+        </ChatSession>
+      ) : (
+        <HarnessPicker
+          harnesses={harnesses}
+          defaultHarness={defaultHarness}
+          error={addError}
+          onSelect={(id) => { setAddError(null); setHarnessId(id); }}
+          onAdd={(harness: NewHarness, makeDefault: boolean) => vscode.postMessage({ type: "harness-add", harness, makeDefault })}
+          onMakeDefault={(id) => vscode.postMessage({ type: "harness-default", id })}
+          onOpenSettings={() => vscode.postMessage({ type: "settings" })}
+        />
+      )}
     </div>
   );
 }

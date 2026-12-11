@@ -1,5 +1,5 @@
 import { useMemo, useState, type ComponentType, type ReactNode } from "react";
-import { useAcpRuntime, useAcpSessionId, type AcpMcpServer, type UseAcpRuntimeOptions } from "@assistant-ui/acp";
+import { useAcpRuntime, useAcpConnectionState, type AcpMcpServer, type UseAcpRuntimeOptions } from "@assistant-ui/acp";
 import { AssistantRuntimeProvider, useAssistantDataUI } from "@assistant-ui/react";
 import { Thread, type ThreadComponents } from "@/components/assistant-ui/elements/thread.aui";
 import { CollapseAwareReasoningGroup } from "@/components/collapse-aware-reasoning";
@@ -15,7 +15,7 @@ const THREAD_COMPONENTS = {
 } satisfies ThreadComponents;
 
 export function ChatThread({ composerStatus }: { composerStatus?: ComponentType | undefined }) {
-  const sessionId = useAcpSessionId();
+  const connection = useAcpConnectionState();
   // Compaction rides the thread as a named `data` part, which assistant-ui only
   // draws once a renderer is registered for that name.
   useAssistantDataUI(COMPACTION_DATA_UI);
@@ -23,17 +23,22 @@ export function ChatThread({ composerStatus }: { composerStatus?: ComponentType 
     () => (composerStatus ? { ...THREAD_COMPONENTS, ComposerStatus: composerStatus } : THREAD_COMPONENTS),
     [composerStatus],
   );
-  if (!sessionId) return <p role="status" className="text-muted-foreground p-4 text-sm">Opening chat session…</p>;
+  // Connected without a session is a legitimate state: the harness-first flow
+  // mints the session lazily on the first prompt, so the composer must be
+  // usable before any sessionId exists.
+  if (connection !== "connected") return <p role="status" className="text-muted-foreground p-4 text-sm">Opening chat session…</p>;
   return <Thread components={components} />;
 }
 
 export function ChatSession({
-  url, cwd, mcpServers, protocol, children,
+  url, cwd, mcpServers, protocol, restoreOnConnect = true, children,
 }: {
   url: string;
   cwd: string;
   mcpServers: readonly AcpMcpServer[];
   protocol?: UseAcpRuntimeOptions["protocol"];
+  /** False mints the session lazily on the first prompt (harness-first flow). */
+  restoreOnConnect?: boolean;
   children: (error: string | null) => ReactNode;
 }) {
   useCollapseAllKey();
@@ -41,7 +46,7 @@ export function ChatSession({
   const runtime = useAcpRuntime({
     url, cwd, mcpServers, protocol,
     clientInfo: { name: "crow-chat", version: "0.1.0" },
-    restoreOnConnect: true,
+    restoreOnConnect,
     adapters: { attachments: chatAttachments },
     unstable_enableMessageQueue: true,
     onError: (error) => {

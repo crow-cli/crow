@@ -35,6 +35,7 @@ mock.module("@assistant-ui/react", () => ({
 mock.module("@assistant-ui/acp", () => ({
   ...realAcp,
   useAcpSessionId: () => "test-session",
+  useAcpConnectionState: () => "connected",
   useAcpRuntime: () => ({}),
 }));
 mock.module("@/components/assistant-ui/elements/thread.aui", () => ({

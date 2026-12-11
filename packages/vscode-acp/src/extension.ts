@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { Backend, type ClientBridge } from "./backend.js";
-import { settingsPath, loadSettings, resolveHarnesses, defaultHarnessId, mcpServers, watchSettings } from "./settings.js";
+import { settingsPath, loadSettings, resolveHarnesses, defaultHarnessId, mcpServers, watchSettings, addHarness, setDefaultHarness } from "./settings.js";
 
 /**
  * A short content hash for a webview asset. The webview's service worker caches
@@ -257,9 +257,35 @@ export function activate(context: vscode.ExtensionContext) {
     }
     const listener = webview.onDidReceiveMessage((message: unknown) => {
       if (typeof message !== "object" || message === null || !("type" in message)) return;
-      const payload = message as { type: unknown; threads?: unknown; activeId?: unknown; canDelete?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown };
+      const payload = message as { type: unknown; threads?: unknown; activeId?: unknown; canDelete?: unknown; requestId?: unknown; sessionId?: unknown; error?: unknown; id?: unknown; harness?: unknown; makeDefault?: unknown };
       if (payload.type === "settings") {
         void openSettingsFile();
+      } else if (payload.type === "harness-add") {
+        // The picker exists before any ACP connection, so harness writes ride
+        // postMessage instead of _crow/backend/* methods. Write settings.json
+        // synchronously and ack only after the backend knows the recipe —
+        // selecting on the ack can never race a bind fallback.
+        try {
+          const added = addHarness(settingsFile, payload.harness);
+          if (payload.makeDefault === true) setDefaultHarness(settingsFile, added.id);
+          crowSettings = loadSettings(settingsFile);
+          backend.setHarnesses(resolveHarnesses(crowSettings), defaultHarnessId(crowSettings));
+          for (const wv of webviews.keys())
+            void wv.postMessage({ type: "harnesses", harnesses: backend.harnesses, defaultHarness: backend.defaultHarnessId });
+          void webview.postMessage({ type: "harness-added", id: added.id });
+        } catch (err) {
+          void webview.postMessage({ type: "harness-add-failed", error: err instanceof Error ? err.message : String(err) });
+        }
+      } else if (payload.type === "harness-default" && typeof payload.id === "string") {
+        try {
+          setDefaultHarness(settingsFile, payload.id);
+          crowSettings = loadSettings(settingsFile);
+          backend.setHarnesses(resolveHarnesses(crowSettings), defaultHarnessId(crowSettings));
+          for (const wv of webviews.keys())
+            void wv.postMessage({ type: "harnesses", harnesses: backend.harnesses, defaultHarness: backend.defaultHarnessId });
+        } catch (err) {
+          void webview.postMessage({ type: "harness-add-failed", error: err instanceof Error ? err.message : String(err) });
+        }
       } else if (payload.type === "prompt-attached" && typeof payload.requestId === "string" && typeof payload.sessionId === "string") {
         // Consume the pending attach regardless of a delegation waiter: a
         // "move to editor" pane attaches with no waiter awaiting it.

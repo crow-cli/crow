@@ -23,7 +23,7 @@ history.)
       fallback, entries need id+command, unknown keys preserved). fs.watch for
       live reload. Verify: unit tests (parse, patch, preserve, corrupt-file
       quarantine not required — never rewrite wholesale).
-- [ ] Stdio upstream transport in Backend: ndjson JSON-RPC over child
+- [x] Stdio upstream transport
       stdin/stdout, one multi-tenant child per harness, lazy spawn, stderr to
       output channel, child exit closes only that harness's conns with a clear
       reason; next demand respawns. No port cycling / waitReady / pidForPort in
@@ -31,17 +31,17 @@ history.)
       (external mode survives, configured in settings.json not VS Code).
       Verify: stdio fake-agent unit tests + integration vs real crow-cli acp2
       stdio (initialize, session/new, session/list).
-- [ ] Harness routing: webview conn binds a harness (?harness=<id> on proxy
+- [x] Harness routing:
       URL); control conn uses defaultHarness; session→harness attribution for
       resume/delegation. Backend methods: _crow/backend/harnesses (list+default),
       _crow/backend/harness/add, _crow/backend/harness/default. Verify: unit
       tests incl. delegation/loop suites still green.
-- [ ] Extension wiring: strip crowAcp.* VS Code settings except cwd; inject
+- [x] Extension wiring:
       harnesses+defaultHarness into the settings blob; mcpServers comes from
       settings.json (same shape as Rust mcp_supply); settings.json watch →
       re-render without window reload; package.json contributes updated.
       Verify: typecheck + unit tests + build.
-- [ ] Chat webview: new editor pane without attach opens HarnessPicker (list +
+- [x] Chat webview: new editor pane without attach opens HarnessPicker (list +
       new-harness form: id/label/command/args/env), no session until launch;
       after pick, restoreOnConnect:false + lazy session/new on first prompt;
       ChatThread renders composer without sessionId; attach flow bypasses
