@@ -1,6 +1,7 @@
 import { chromium, type Frame } from "playwright";
 import { WebSocket } from "ws";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { pickHarness } from "./picker";
 
 // Regression: the sidebar's view/title controls must drive the SIDEBAR client
 // and the editor tab's controls must drive that editor pane — never cross over
@@ -8,12 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 // target via a focus heuristic (activeChat), so with an editor pane open every
 // sidebar button mutated the editor pane instead.
 const WORKSPACE = `/tmp/crow-ide-sidebar-${Date.now()}`;
-mkdirSync(`${WORKSPACE}/.vscode`, { recursive: true });
-writeFileSync(`${WORKSPACE}/.vscode/settings.json`, JSON.stringify({
-  "crowAcp.cliCommand": ["/home/thomas/.cargo/bin/uv", "--project", "/home/thomas/.agents/crow/src/crow-cli", "run", "crow-cli"],
-  "crowAcp.port": 2771,
-  "crowAcp.model": "qwen4-max",
-}, null, 2));
+mkdirSync(WORKSPACE, { recursive: true });
 const IDE_URL = `http://127.0.0.1:8088/?folder=${WORKSPACE}`;
 const browser = await chromium.launch({ channel: "chromium" });
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
@@ -110,21 +106,15 @@ if (banner) {
 await palette("Crow ACP: Open Sidebar");
 const sidebar = await findChatFrame();
 log("sidebar chat frame found");
-await send(sidebar, "Reply with exactly: sidebar-one");
+await send(sidebar, "Reply with exactly: sidebar-one. Do not call any tools; reply directly.");
 const sOne = await waitSession(sidebar, (s) => (s.lastAssistantMessage ?? "").includes("sidebar-one"));
 log("sidebar session:", sOne.sessionId);
 
 // 2. editor pane client with its own turn; opening it makes it the active tab
 await palette("Crow ACP: Open Chat");
-let editor: Frame | undefined;
-const edDeadline = Date.now() + 30000;
-while (Date.now() < edDeadline && !editor) {
-  editor = (await chatFrames()).find((f) => f !== sidebar);
-  if (!editor) await page.waitForTimeout(1000);
-}
-if (!editor) throw new Error("editor chat frame never appeared");
-// a freshly opened pane restores the latest session on connect; mint the
-// pane its own session through its own control before the first turn
+const editor = await pickHarness(page, undefined, [sidebar]);
+// a freshly picked pane has NO session (lazy mint); the pane's own New
+// Session control mints one before the first turn
 await editorNew.click();
 let eNewId: string | undefined;
 const mintDeadline = Date.now() + 30000;
@@ -134,7 +124,7 @@ while (Date.now() < mintDeadline && !eNewId) {
   if (!eNewId) await page.waitForTimeout(500);
 }
 if (!eNewId) throw new Error("editor New Session never minted its own session");
-await send(editor, "Reply with exactly: editor-one");
+await send(editor, "Reply with exactly: editor-one. Do not call any tools; reply directly.");
 const eOne = await waitSession(editor, (s) => s.sessionId === eNewId && (s.lastAssistantMessage ?? "").includes("editor-one"));
 log("editor session:", eOne.sessionId);
 await page.screenshot({ path: "/tmp/sidebar-1-before.png" });
@@ -158,7 +148,7 @@ log("sidebar New Session minted", fresh[0], "in the sidebar; editor untouched");
 await page.screenshot({ path: "/tmp/sidebar-2-after-new.png" });
 
 // the new sidebar thread actually works
-await send(sidebar, "Reply with exactly: sidebar-two");
+await send(sidebar, "Reply with exactly: sidebar-two. Do not call any tools; reply directly.");
 const sTwo = await waitSession(sidebar, (s) => s.sessionId === fresh[0]);
 log("sidebar two replied:", sTwo.lastAssistantMessage);
 if (await userText(editor, "editor-one").count() === 0) throw new Error("editor transcript lost after sidebar turn");

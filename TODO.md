@@ -47,10 +47,13 @@ history.)
       ChatThread renders composer without sessionId; attach flow bypasses
       picker (backend supplies the session's harness). Sidebar keeps
       restore-on-connect on defaultHarness. Verify: chat tests + typecheck.
-- [ ] End-to-end: build + package; real extension (serve-web, full Chromium per
-      AGENTS.md): picker → launch crow-cli-v2 → prompt roundtrip; edit
-      settings.json → picker updates without developer refresh; delegation
-      pane still attaches. Verify: e2e evidence (screenshots/logs), commits.
+- [x] End-to-end: ALL 7 E2E SUITES PASS (harness-first, sidebar-controls,
+      editor-sessions, delegation-panes, ide-smoke, scroll-to-bottom,
+      error-bubble) vs repo-built REH + full Chromium. Picker → launch →
+      roundtrip; live settings.json edit reaches open picker; create-form
+      writes settings.json; delegation attach works; no orphan children.
+      Evidence: /tmp/harness-first-*.png, /tmp/delegation-*.png,
+      /tmp/error_bubble_*.png; server recipe in e2e/run-all.ts.
 
 ## Key facts
 

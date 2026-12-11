@@ -230,7 +230,11 @@ function App() {
           cwd={settings.cwd}
           mcpServers={mcpServers}
           protocol={harness.protocol}
-          restoreOnConnect={settings.host === "sidebar" || !!settings.attach}
+          // Attach panes must NOT restore the latest session: the stray
+          // resume would steal ownership of a session another pane owns
+          // (its updates would route here and vanish). The attach flow
+          // switches to the carried session itself.
+          restoreOnConnect={settings.host === "sidebar"}
         >
           {(error) => (
             <>

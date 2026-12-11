@@ -53,6 +53,22 @@
   correctly. ALWAYS validate webview/iframe messaging with full Chromium, not the
   headless shell. Launch via `pw.chromium.launch(executable_path=...chrome-linux64/chrome)`.
 
+## vscode-acp stdio harness e2e (sprint 2026-12, session immortal-savvy-nautilus-of-drama)
+- The extension backend spawns one stdio crow-cli child per settings.json harness
+  (no WS daemon). e2e gate: `bun run test:e2e` in packages/vscode-acp against the
+  repo-built REH on 8088 — exact server command + deploy recipe in e2e/run-all.ts.
+  CROW_HOME must point at a hermetic settings.json; --reconnection-grace-time 0 is
+  required (smoke asserts children die with the ext host). The installed
+  /usr/share/crow product dir is root-owned; deploy to the repo REH instead.
+- Webview attach panes must NOT restore-on-connect: the stray resume of the
+  latest session steals its ownership in the multiplexer and swallows another
+  pane's turn updates (delegation deliveries vanish, queue never flushes).
+- Native-split auto-fill must re-check emptiness after ~400ms: Open Chat's own
+  group opens empty a beat before its tab lands, else every Open Chat duplicates.
+- e2e MCP calls must use settings.mcpEndpoint (carries ?tkn= in web); prompts
+  expecting a direct reply must say "do not call tools" — qwen4-max otherwise
+  "helpfully" delegates via crow_prompt when the cwd looks like a test.
+
 ## Build / install
 - `packages/crow-gui/build.sh --deb` builds desktop + reh-web + .deb from the vendored
   `vscodium/vscode` checkout. Patches live in `vscodium/patches/user/NN-*.patch` and are

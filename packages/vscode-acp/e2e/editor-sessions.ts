@@ -1,16 +1,14 @@
 import { chromium, type Frame } from "playwright";
 import { WebSocket } from "ws";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { pickHarness } from "./picker";
 
 // A unique workspace per run: session lists are per-cwd, so a fresh folder
 // guarantees no persisted history can masquerade as this run's turns.
+// Harness recipes live in the server's CROW_HOME settings.json (single source
+// of truth); the workspace only needs to exist and be trusted.
 const WORKSPACE = `/tmp/crow-ide-editor-${Date.now()}`;
-mkdirSync(`${WORKSPACE}/.vscode`, { recursive: true });
-writeFileSync(`${WORKSPACE}/.vscode/settings.json`, JSON.stringify({
-  "crowAcp.cliCommand": ["/home/thomas/.cargo/bin/uv", "--project", "/home/thomas/.agents/crow/src/crow-cli", "run", "crow-cli"],
-  "crowAcp.port": 2771,
-  "crowAcp.model": "qwen4-max",
-}, null, 2));
+mkdirSync(WORKSPACE, { recursive: true });
 const IDE_URL = `http://127.0.0.1:8088/?folder=${WORKSPACE}`;
 const browser = await chromium.launch({ channel: "chromium" });
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
@@ -84,6 +82,7 @@ if (banner) {
 
 // 1. open the EDITOR pane chat (no sidebar in this test)
 await palette("Crow ACP: Open Chat");
+await pickHarness(page);
 const chat = await findChatFrame();
 log("editor chat frame found");
 await page.waitForTimeout(3000);
@@ -99,7 +98,7 @@ await switchBtn.waitFor({ timeout: 15000 });
 log("editor tab title shows New Session + Switch Session buttons");
 
 // 2. first turn in the pane's own client
-await chat.locator("textarea").first().fill("Reply with exactly: editor-one");
+await chat.locator("textarea").first().fill("Reply with exactly: editor-one. Do not call any tools; reply directly.");
 await chat.locator("textarea").first().press("Enter");
 const one = await waitTurnEnd(chat);
 log("session one:", one.sessionId, one.lastAssistantMessage);
@@ -116,7 +115,7 @@ const freshIds = ids2.filter((id) => !idsBefore.includes(id));
 if (freshIds.length !== 1) throw new Error(`expected exactly one new session, got ${JSON.stringify(freshIds)}`);
 const twoId = freshIds[0];
 log("new session minted in the pane:", twoId);
-await chat.locator("textarea").first().fill("Reply with exactly: editor-two");
+await chat.locator("textarea").first().fill("Reply with exactly: editor-two. Do not call any tools; reply directly.");
 await chat.locator("textarea").first().press("Enter");
 const deadline2 = Date.now() + 180000;
 let two: any;
@@ -148,7 +147,8 @@ await page.screenshot({ path: "/tmp/editor-5-loaded.png" });
 
 // 5. headed crow_prompt without sessionId opens ANOTHER visible pane with a
 // clean single-turn transcript (fresh workspace, no persisted history)
-const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+// the backend's own MCP endpoint carries the serve-web gate token (?tkn=)
+const mcpUrl = (await chat.evaluate(() => JSON.parse(document.getElementById("crow-acp-settings")!.textContent!).mcpEndpoint as string)).replace("localhost", "127.0.0.1");
 const init = await fetch(mcpUrl, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "editor-e2e", version: "0" } } }),
@@ -156,7 +156,7 @@ const init = await fetch(mcpUrl, {
 const mcpSid = init.headers.get("mcp-session-id")!;
 const res = await fetch(mcpUrl, {
   method: "POST", headers: { "content-type": "application/json", "mcp-session-id": mcpSid },
-  body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "crow_prompt", arguments: { prompt: "Reply with exactly: pane-fresh" } } }),
+  body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "crow_prompt", arguments: { prompt: "Reply with exactly: pane-fresh. Do not call any tools; reply directly." } } }),
   signal: AbortSignal.timeout(180000),
 });
 const body = await res.json() as any;

@@ -2,7 +2,14 @@ import { chromium, type Frame } from "playwright";
 import { execSync } from "node:child_process";
 import { WebSocket } from "ws";
 
-const IDE_URL = "http://127.0.0.1:8088/?folder=/tmp/crow-ide-test";
+import { mkdirSync } from "node:fs";
+
+// Fresh workspace per run: session lists are per-cwd, so no persisted history
+// can masquerade as this run's turns. Harness recipes come from the server's
+// CROW_HOME settings.json — the single source of truth.
+const WORKSPACE = `/tmp/crow-ide-smoke-${Date.now()}`;
+mkdirSync(WORKSPACE, { recursive: true });
+const IDE_URL = `http://127.0.0.1:8088/?folder=${WORKSPACE}`;
 const browser = await chromium.launch({ channel: "chromium" });
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 const errors: string[] = [];
@@ -80,18 +87,20 @@ log("opened sidebar command");
 let chat = await findChatFrame();
 log("chat frame found:", chat.url().slice(0, 60));
 const { port, status } = await findProxy(chat);
-log("proxy on port", port, "daemon:", JSON.stringify(status.daemon));
-if (!status.daemon.running) throw new Error("daemon not running");
-if (!(status.daemon.port >= 2772 && status.daemon.port < 2771 + 64)) throw new Error(`expected port cycling past busy 2771, got ${status.daemon.port}`);
-const daemonPid = status.daemon.pid as number;
+log("proxy on port", port, "agents:", JSON.stringify(status.agents));
+// The sidebar auto-launches the default harness; its restore-on-connect
+// (session/list) is the first demand, so the stdio child is already up.
+const agent = (status.agents as any[])[0];
+if (!agent?.running) throw new Error("default harness child not running");
+const daemonPid = agent.pid as number;
 const cmdline = execSync(`cat /proc/${daemonPid}/cmdline`).toString().replace(/\0/g, " ");
-log("daemon cmdline:", cmdline);
-if (!cmdline.includes("crow-cli")) throw new Error("daemon is not crow-cli");
+log("harness cmdline:", cmdline);
+if (!cmdline.includes("crow-cli") || !cmdline.includes("acp2")) throw new Error("harness child is not crow-cli acp2");
 await page.screenshot({ path: "/tmp/smoke-final-chat.png" });
 
 // 4. real prompt through the webview -> backend -> daemon; the backend's status is
 // the authoritative turn-end signal (the echoed prompt is not a reply)
-await chat.locator("textarea").first().fill("Reply with exactly: smoke-ok");
+await chat.locator("textarea").first().fill("Reply with exactly: smoke-ok. Do not call any tools; reply directly.");
 await chat.locator("textarea").first().press("Enter");
 log("prompt sent, polling backend for turn end");
 let turnSession: any;
@@ -121,7 +130,8 @@ if (!sess.some((s) => s.state === "idle" && s.stopReason === "end_turn")) throw 
 // 5.6 HEADED delegation: crow_prompt must land in the VISIBLE chat. The
 // prompt goes through the webview's own client (composer), appears in the
 // pane as a user message, and the reply streams there — not headless.
-const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+// the backend's own MCP endpoint carries the serve-web gate token (?tkn=)
+const mcpUrl = (await chat.evaluate(() => JSON.parse(document.getElementById("crow-acp-settings")!.textContent!).mcpEndpoint as string)).replace("localhost", "127.0.0.1");
 const mcpInit = await fetch(mcpUrl, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke-headed", version: "0" } } }),
@@ -137,7 +147,7 @@ const mcpCall = async (name: string, args: Record<string, unknown>) => {
   if (body.result?.isError) throw new Error(`MCP ${name}: ${body.result.content[0].text}`);
   return JSON.parse(body.result.content[0].text);
 };
-const headed = await mcpCall("crow_prompt", { sessionId: turnSession.sessionId, prompt: "Reply with exactly: headed-ok" });
+const headed = await mcpCall("crow_prompt", { sessionId: turnSession.sessionId, prompt: "Reply with exactly: headed-ok. Do not call any tools; reply directly." });
 log("headed crow_prompt:", JSON.stringify(headed));
 if (headed.status !== "running" || headed.sessionId !== turnSession.sessionId) throw new Error("headed crow_prompt did not accept asynchronously");
 const headedDeadline = Date.now() + 180000;
@@ -168,7 +178,7 @@ await page.screenshot({ path: "/tmp/smoke-headed.png" });
 
 // 5.7 crow_prompt WITHOUT sessionId opens a NEW editor-pane chat and the
 // prompt runs there, visibly.
-const fresh = await mcpCall("crow_prompt", { prompt: "Reply with exactly: pane-ok" });
+const fresh = await mcpCall("crow_prompt", { prompt: "Reply with exactly: pane-ok. Do not call any tools; reply directly." });
 log("fresh-pane crow_prompt:", JSON.stringify(fresh));
 if (fresh.status !== "running" || typeof fresh.sessionId !== "string") throw new Error("fresh visible session did not accept");
 let paneFrame: Frame | undefined;
@@ -190,7 +200,8 @@ await page.screenshot({ path: "/tmp/smoke-headed-pane.png" });
 // 5.5 conductor/worker loop: on hold while the prompt_worker tool is disabled;
 // async crow_prompt delegation is covered by e2e/delegation-panes.ts.
 
-// 6. reload window: old daemon must die, a new one must spawn
+// 6. reload window: the old harness child must die with the extension host,
+// and the reconnecting sidebar's restore demand spawns a fresh one
 await page.keyboard.press("Control+Shift+P");
 await page.waitForTimeout(600);
 await page.keyboard.type("Developer: Reload Window", { delay: 5 });
@@ -200,20 +211,21 @@ log("reloading window");
 await page.waitForSelector(".monaco-workbench", { timeout: 60000 });
 const deadline = Date.now() + 30000;
 while (alive(daemonPid) && Date.now() < deadline) await page.waitForTimeout(500);
-if (alive(daemonPid)) throw new Error(`old daemon ${daemonPid} survived window reload`);
-log("old daemon", daemonPid, "is dead");
+if (alive(daemonPid)) throw new Error(`old harness child ${daemonPid} survived window reload`);
+log("old harness child", daemonPid, "is dead");
 chat = await findChatFrame();
 const reborn = await findProxy(chat);
-log("new daemon:", JSON.stringify(reborn.status.daemon));
-if (!reborn.status.daemon.running || reborn.status.daemon.pid === daemonPid) throw new Error("no fresh daemon after reload");
+const rebornAgent = (reborn.status.agents as any[])[0];
+log("new harness child:", JSON.stringify(rebornAgent));
+if (!rebornAgent?.running || rebornAgent.pid === daemonPid) throw new Error("no fresh harness child after reload");
 await page.screenshot({ path: "/tmp/smoke-final-reload.png" });
 
 log("PAGEERRORS:", JSON.stringify(errors));
-const rebornPid = reborn.status.daemon.pid as number;
+const rebornPid = rebornAgent.pid as number;
 await browser.close();
-// grace 0: disconnect disposes the extension host, which must kill the daemon
+// grace 0: disconnect disposes the extension host, which must kill the child
 const orphanDeadline = Date.now() + 20000;
 while (alive(rebornPid) && Date.now() < orphanDeadline) await new Promise((r) => setTimeout(r, 500));
-if (alive(rebornPid)) throw new Error(`orphan daemon ${rebornPid} survived browser close`);
-log("no orphan daemons");
+if (alive(rebornPid)) throw new Error(`orphan harness child ${rebornPid} survived browser close`);
+log("no orphan harness children");
 log("SMOKE PASS");

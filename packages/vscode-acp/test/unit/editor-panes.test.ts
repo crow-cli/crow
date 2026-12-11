@@ -283,7 +283,9 @@ describe("editor-pane chats", () => {
     open();
     await tick();
     const g2 = splitActiveGroup();
-    await tick();
+    // the fill is a delayed re-check (our own Open Chat lands its tab a beat
+    // after the group opens; only a still-empty group is a native split)
+    await new Promise((r) => setTimeout(r, 500));
     expect(g2.tabs.length).toBe(1);
     const s = settingsOf(panels[panels.length - 1]);
     expect(s.attach).toBeTruthy();

@@ -487,12 +487,18 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.window.tabGroups.onDidChangeTabGroups((event) => {
       if (prevActiveWasChat) {
         for (const group of event.opened) {
-          if (group.tabs.length === 0) {
+          if (group.tabs.length !== 0) continue;
+          // Our own Open Chat lands its tab a beat AFTER the group opens, so
+          // an instant empty-check mistakes it for a native split's empty
+          // group and opens a duplicate pane. Re-check after that beat: only
+          // a genuinely empty group (the native split) gets the fresh chat.
+          const column = group.viewColumn;
+          setTimeout(() => {
+            const live = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
             // Attach with no sessionId => the client starts a NEW thread on
             // mount (a plain pane would restore the last active session).
-            openChatPane({ requestId: nextRequestId() }, group.viewColumn);
-            break;
-          }
+            if (live && live.tabs.length === 0) openChatPane({ requestId: nextRequestId() }, column);
+          }, 400);
         }
       }
       prevActiveWasChat = isChatTab(vscode.window.tabGroups.activeTabGroup?.activeTab);

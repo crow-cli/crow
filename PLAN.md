@@ -54,6 +54,14 @@ Trajectory: 1 -> 2 -> 3 -> 4 -> 5.
       tests), ext 86/86, both typechecks green.
 
 ## Phase 5 — end-to-end proof
-- [ ] 5.1 Build + package; serve-web e2e with full Chromium: picker → launch
-      crow-cli-v2 → prompt roundtrip; settings.json edit live-updates picker;
-      delegation attach still works. Evidence: screenshots + logs. Commit.
+- [x] 5.1 DONE: ALL 7 E2E SUITES PASS vs repo-built REH on 8088 (full
+      Chromium, hermetic CROW_HOME, grace-time 0). harness-first: picker gate
+      (no auto session), lazy mint + roundtrip, live settings.json edit reaches
+      an OPEN picker, create-form writes settings.json + launches + roundtrips
+      (/tmp/harness-first-*.png). delegation A/B/C, smoke child lifecycle
+      (reload death, no orphans), error-bubble via live endpoint harness.
+      Fixed en route: duplicate pane from split auto-fill racing Open Chat
+      (delayed re-check); attach panes no longer restore-on-connect (stray
+      resume stole session ownership and swallowed delegation deliveries);
+      e2e MCP calls use the token-gated mcpEndpoint; direct-reply prompts say
+      "do not call tools" (the model otherwise delegates via crow_prompt).

@@ -1,6 +1,7 @@
 import { chromium, type Frame } from "playwright";
 import { WebSocket } from "ws";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { pickHarness } from "./picker";
 
 // Regression: crow_prompt delegation must run the called agent in its OWN
 // editor pane chat. It must never switch the sidebar (or any pane that is not
@@ -8,13 +9,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 // regressed: webviewForSession matched on thread-list membership, and every
 // client mirrors the agent's full session list, so the sidebar — registered
 // first — always won and got taken over by the delegated turn.
-const WORKSPACE = `/tmp/crow-ide-delegation-${Date.now()}`;
-mkdirSync(`${WORKSPACE}/.vscode`, { recursive: true });
-writeFileSync(`${WORKSPACE}/.vscode/settings.json`, JSON.stringify({
-  "crowAcp.cliCommand": ["/home/thomas/.cargo/bin/uv", "--project", "/home/thomas/.agents/crow/src/crow-cli", "run", "crow-cli"],
-  "crowAcp.port": 2771,
-  "crowAcp.model": "qwen4-max",
-}, null, 2));
+// Harness recipes live in the server's CROW_HOME settings.json.
+// Neutral name: the agent under test sees its cwd, and a suggestive one
+// ("delegation") nudged the model into calling crow_prompt itself.
+const WORKSPACE = `/tmp/crow-ide-notes-${Date.now()}`;
+mkdirSync(WORKSPACE, { recursive: true });
 const IDE_URL = `http://127.0.0.1:8088/?folder=${WORKSPACE}`;
 const browser = await chromium.launch({ channel: "chromium" });
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
@@ -90,8 +89,7 @@ async function mintNew(frame: Frame, known: string[], button: ReturnType<typeof 
     await page.waitForTimeout(500);
   }
 }
-async function mcpPrompt(port: number, args: Record<string, unknown>): Promise<any> {
-  const url = `http://127.0.0.1:${port}/mcp`;
+async function mcpPrompt(url: string, args: Record<string, unknown>): Promise<any> {
   const init = await fetch(url, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "delegation-e2e", version: "0" } } }),
@@ -138,32 +136,27 @@ if (banner) {
 // sidebar client with its own session
 await palette("Crow ACP: Open Sidebar");
 const sidebar = await findChatFrame();
-await send(sidebar, "Reply with exactly: sidebar-one");
+await send(sidebar, "Reply with exactly: sidebar-one. Do not call any tools; reply directly.");
 const sOne = await waitSession(sidebar, (s) => (s.lastAssistantMessage ?? "").includes("sidebar-one"));
 log("sidebar session:", sOne.sessionId);
 
 // caller editor pane with two sessions; the first ends up inactive everywhere
 await palette("Crow ACP: Open Chat");
-let caller: Frame | undefined;
-const cDeadline = Date.now() + 30000;
-while (Date.now() < cDeadline && !caller) {
-  caller = (await chatFrames()).find((f) => f !== sidebar);
-  if (!caller) await page.waitForTimeout(1000);
-}
-if (!caller) throw new Error("caller editor frame never appeared");
+const caller = await pickHarness(page, undefined, [sidebar]);
 const editorNew = page.locator('.part.editor a.action-label[aria-label="New Session"]').first();
 const e1 = await mintNew(caller, [sOne.sessionId], editorNew);
-await send(caller, "Reply with exactly: editor-one");
+await send(caller, "Reply with exactly: editor-one. Do not call any tools; reply directly.");
 await waitSession(caller, (s) => s.sessionId === e1 && (s.lastAssistantMessage ?? "").includes("editor-one"));
 const e2 = await mintNew(caller, [sOne.sessionId, e1], editorNew);
-await send(caller, "Reply with exactly: editor-two");
+await send(caller, "Reply with exactly: editor-two. Do not call any tools; reply directly.");
 await waitSession(caller, (s) => s.sessionId === e2 && (s.lastAssistantMessage ?? "").includes("editor-two"));
 log("caller sessions:", e1, "(inactive) and", e2, "(active)");
-const { port } = await backend(caller);
+// the backend's own MCP endpoint carries the serve-web gate token (?tkn=)
+const mcpUrl = (await caller.evaluate(() => JSON.parse(document.getElementById("crow-acp-settings")!.textContent!).mcpEndpoint as string)).replace("localhost", "127.0.0.1");
 
 // A. delegate to a session NO pane is active on: must open its OWN new pane,
 // load the called transcript there, and leave sidebar + caller untouched
-const a = await mcpPrompt(port, { sessionId: e1, prompt: "Reply with exactly: delegated-one", callerSessionId: e2 });
+const a = await mcpPrompt(mcpUrl, { sessionId: e1, prompt: "Reply with exactly: delegated-one. Do not call any tools; reply directly.", callerSessionId: e2 });
 if (a.sessionId !== e1) throw new Error(`delegation returned ${a.sessionId}, expected ${e1}`);
 if (await userText(sidebar, "delegated-one").count() !== 0) {
   await page.screenshot({ path: "/tmp/delegation-repro-sidebar-hijack.png" });
@@ -191,7 +184,7 @@ await page.screenshot({ path: "/tmp/delegation-a-inactive.png" });
 // B. delegate to the caller's ACTIVE session: runs in that pane (its own
 // agent), no new pane, sidebar untouched
 const before = (await chatFrames()).length;
-const b = await mcpPrompt(port, { sessionId: e2, prompt: "Reply with exactly: delegated-two" });
+const b = await mcpPrompt(mcpUrl, { sessionId: e2, prompt: "Reply with exactly: delegated-two. Do not call any tools; reply directly." });
 if (b.sessionId !== e2) throw new Error(`delegation B returned ${b.sessionId}, expected ${e2}`);
 if (await userText(sidebar, "delegated-two").count() !== 0) throw new Error("delegation B took over the sidebar");
 await userText(caller, "delegated-two").first().waitFor({ timeout: 60000 });
@@ -201,7 +194,7 @@ if (await userText(sidebar, "delegated-two").count() !== 0) throw new Error("del
 log("B: active-session delegation ran in the called agent's own pane");
 
 // C. no sessionId: brand-new agent in a brand-new pane, nobody else touched
-const c = await mcpPrompt(port, { prompt: "Reply with exactly: delegated-fresh" });
+const c = await mcpPrompt(mcpUrl, { prompt: "Reply with exactly: delegated-fresh. Do not call any tools; reply directly." });
 const paneC = await findFrameWith("delegated-fresh", [sidebar, caller, paneA]);
 await paneC.locator('[data-role="assistant"]').getByText("delegated-fresh", { exact: false }).first().waitFor({ timeout: 60000 });
 for (const stray of ["sidebar-one", "editor-one", "editor-two", "delegated-one"]) {

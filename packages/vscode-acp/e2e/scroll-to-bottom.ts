@@ -1,6 +1,7 @@
 import { chromium, type Frame } from "playwright";
 import { WebSocket } from "ws";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { pickHarness } from "./picker";
 
 // The scroll-to-bottom affordance must be present, clearly visible, and
 // functional in BOTH chat hosts (sidebar and editor pane). Each host gets a
@@ -8,12 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 // hidden at bottom -> visible when scrolled up (solid surface, >=32px, inside
 // the viewport) -> click returns to bottom -> hidden again -> repeat stable.
 const WORKSPACE = `/tmp/crow-scroll-${Date.now()}`;
-mkdirSync(`${WORKSPACE}/.vscode`, { recursive: true });
-writeFileSync(`${WORKSPACE}/.vscode/settings.json`, JSON.stringify({
-  "crowAcp.cliCommand": ["/home/thomas/.cargo/bin/uv", "--project", "/home/thomas/.agents/crow/src/crow-cli", "run", "crow-cli"],
-  "crowAcp.port": 2771,
-  "crowAcp.model": "qwen4-max",
-}, null, 2));
+mkdirSync(WORKSPACE, { recursive: true });
 const browser = await chromium.launch({ channel: "chromium" });
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 const errors: string[] = [];
@@ -223,6 +219,7 @@ await palette("Crow ACP: Open Sidebar");
 const sidebar = await frameByHost("sidebar");
 log("sidebar frame found");
 await palette("Crow ACP: Open Chat");
+await pickHarness(page, undefined, [sidebar]);
 const editor = await frameByHost("editor");
 log("editor frame found");
 
